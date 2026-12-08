@@ -391,6 +391,78 @@ void test_matrix_and_nd_calculus() {
           "cumtrapz_cols both x_vec and x_mat rejected");
     check(!stem::quad::cumtrapz_rows(ym, tx_cols, xm, ctm).is_ok(),
           "cumtrapz_rows both x_vec and x_mat rejected");
+
+    // integral_err_c64 & integral2_batch_err_c64
+    auto i1_err = stem::quad::integral_err_c64(
+        [](keel::f64 x) { return keel::c64(x * x * x, keel::sin(x)); }, 0.0, 2.0, 1e-12, 1e-10);
+    check(i1_err.is_ok(), "integral_err_c64 ok");
+    check_near(i1_err->value.real(), 4.0, 1e-12, "integral_err_c64 real");
+    check_near(i1_err->value.imag(), 1.0 - keel::cos(2.0), 1e-11, "integral_err_c64 imag");
+    check(i1_err->err_bound >= 0.0 && i1_err->err_bound <= 1e-10, "integral_err_c64 bound");
+
+    auto i2_err = stem::quad::integral2_batch_err_c64(
+        nullptr, [](keel::f64 x, keel::f64 y) { return keel::c64(x * y, x + y); }, 0.0, 2.0, 0.0,
+        3.0, 1e-12, 1e-10);
+    check(i2_err.is_ok(), "integral2_batch_err_c64 ok");
+    check_near(i2_err->value.real(), 9.0, 1e-12, "integral2_batch_err_c64 real");
+    check_near(i2_err->value.imag(), 15.0, 1e-12, "integral2_batch_err_c64 imag");
+    check(i2_err->err_bound >= 0.0 && i2_err->err_bound <= 1e-10, "integral2_batch_err_c64 bound");
+
+    // N-D trapz_along_axis & cumtrapz_along_axis on 2x3x2 tensor
+    const keel::f64 nd_x[3] = {0.0, 1.0, 3.0};
+    keel::f64 nd_y[12] = {};
+    for (keel::usize k = 0; k < 2; ++k) {
+        for (keel::usize j = 0; j < 3; ++j) {
+            for (keel::usize i = 0; i < 2; ++i) {
+                nd_y[(k * 3 + j) * 2 + i] =
+                    keel::as<keel::f64>(i + 1) + nd_x[j] + 10.0 * keel::as<keel::f64>(k);
+            }
+        }
+    }
+    keel::f64 nd_trapz_out[4] = {};
+    check(stem::quad::trapz_along_axis({nd_y, 12}, {nd_x, 3}, 2, 3, 2, {nd_trapz_out, 4}).is_ok(),
+          "trapz_along_axis dim2 ok");
+    // Fiber (i=0, k=0): y=[1, 2, 4] on x=[0, 1, 3] => 0.5*(1+2)*1 + 0.5*(2+4)*2 = 7.5
+    check_near(nd_trapz_out[0], 7.5, 1e-13, "trapz_along_axis (0,0)");
+    // Fiber (i=1, k=1): y=[12, 13, 15] on x=[0, 1, 3] => 12.5 + 28 = 40.5
+    check_near(nd_trapz_out[3], 40.5, 1e-13, "trapz_along_axis (1,1)");
+
+    keel::f64 nd_cum_out[12] = {};
+    check(stem::quad::cumtrapz_along_axis({nd_y, 12}, {nd_x, 3}, {}, 2, 3, 2, {nd_cum_out, 12})
+              .is_ok(),
+          "cumtrapz_along_axis ok");
+    check_near(nd_cum_out[0], 0.0, 1e-14, "cumtrapz_along_axis start");
+    check_near(nd_cum_out[4], 7.5, 1e-13, "cumtrapz_along_axis end (i=0,k=0)");
+    check_near(nd_cum_out[11], 40.5, 1e-13, "cumtrapz_along_axis end (i=1,k=1)");
+
+    // gradient_along_axis_coords on 2x3x2
+    keel::f64 nd_grad_out[12] = {};
+    check(stem::quad::gradient_along_axis_coords({nd_y, 12}, {nd_x, 3}, 2, 3, 2, {nd_grad_out, 12})
+              .is_ok(),
+          "gradient_along_axis_coords ok");
+    for (keel::usize idx = 0; idx < 12; ++idx) {
+        check_near(nd_grad_out[idx], 1.0, 1e-13, "gradient_along_axis_coords slope==1");
+    }
+
+    // Anisotropic del2_2d(src, hx, hy) on f(r, c) = (r*hy)^2 + (c*hx)^2 -> 1.0
+    const keel::f64 hx = 0.25;
+    const keel::f64 hy = 0.5;
+    keel::f64 amat[20] = {};
+    for (keel::usize c = 0; c < 5; ++c) {
+        for (keel::usize r = 0; r < 4; ++r) {
+            const keel::f64 yr = keel::as<keel::f64>(r) * hy;
+            const keel::f64 xc = keel::as<keel::f64>(c) * hx;
+            amat[c * 4 + r] = yr * yr + xc * xc;
+        }
+    }
+    keel::f64 almat[20] = {};
+    check(stem::quad::del2_2d(keel::MatRef<keel::f64>(amat, 4, 5), hx, hy,
+                              keel::MutMatRef<keel::f64>(almat, 4, 5))
+              .is_ok(),
+          "del2_2d anisotropic ok");
+    for (keel::usize idx = 0; idx < 20; ++idx) {
+        check_near(almat[idx], 1.0, 1e-12, "del2_2d anisotropic quadratic");
+    }
 }
 
 void dump_f64_array(const char* name, keel::ArrayRef<keel::f64> v) {

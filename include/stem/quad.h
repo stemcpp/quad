@@ -69,6 +69,11 @@ using BatchFn2C = FunctionRef<bool(ArrayRef<f64> xs, ArrayRef<f64> ys, MutArrayR
 using Fn3 = FunctionRef<f64(f64, f64, f64)>;
 using Fn3C = FunctionRef<c64(f64, f64, f64)>;
 
+struct IntegralResultC64 {
+    c64 value;
+    f64 err_bound = 0.0;
+};
+
 /// Single-panel (non-adaptive) 15-point Gauss-Kronrod integral over [a, b].
 [[nodiscard]] Result<f64> integral_gk15(Fn1 fn, f64 a, f64 b);
 [[nodiscard]] Result<c64> integral_gk15_c64(Fn1C fn, f64 a, f64 b);
@@ -79,6 +84,11 @@ using Fn3C = FunctionRef<c64(f64, f64, f64)>;
 /// Adaptive 15-point Gauss-Kronrod definite integral over [a, b] (complex integrand).
 [[nodiscard]] Result<c64> integral_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol = 1e-10,
                                        i32 max_depth = 20);
+
+/// Adaptive 15-point Gauss-Kronrod integral over [a, b] with accumulated error bound (complex).
+[[nodiscard]] Result<IntegralResultC64> integral_err_c64(Fn1C fn, f64 a, f64 b,
+                                                         f64 abs_tol = 1e-10, f64 rel_tol = 0.0,
+                                                         i32 max_depth = 20);
 
 /// Adaptive 2D tensor-product 15x15 Gauss-Kronrod integral over [a, b] x [c, d] (real).
 [[nodiscard]] Result<f64> integral2(Fn2 fn, f64 a, f64 b, f64 c, f64 d, f64 abs_tol = 1e-10,
@@ -93,6 +103,11 @@ using Fn3C = FunctionRef<c64(f64, f64, f64)>;
 [[nodiscard]] Result<c64> integral2_batch_c64(BatchFn2C batch_fn, Fn2C scalar_fn, f64 a, f64 b,
                                               f64 c, f64 d, f64 abs_tol = 1e-10,
                                               i32 max_depth = 18);
+
+/// Adaptive 2D tensor-product 15x15 Gauss-Kronrod integral with batch evaluator and error bound.
+[[nodiscard]] Result<IntegralResultC64> integral2_batch_err_c64(
+    BatchFn2C batch_fn, Fn2C scalar_fn, f64 a, f64 b, f64 c, f64 d, f64 abs_tol = 1e-10,
+    f64 rel_tol = 0.0, i32 max_depth = 18);
 
 /// Adaptive 3D nested Gauss-Kronrod integral over [a, b] x [c, d] x [e, f] (real).
 [[nodiscard]] Result<f64> integral3(Fn3 fn, f64 a, f64 b, f64 c, f64 d, f64 e, f64 f,
@@ -164,6 +179,22 @@ using Fn3C = FunctionRef<c64(f64, f64, f64)>;
 [[nodiscard]] Error cumtrapz_rows(MatRef<c64> y, ArrayRef<f64> x_vec, MatRef<f64> x_mat,
                                   MutMatRef<c64> out) noexcept;
 
+/// General N-D column-major axis trapezoidal integral (`out.size() >= inner_stride * outer_count`).
+[[nodiscard]] Error trapz_along_axis(ArrayRef<f64> y, ArrayRef<f64> x, usize inner_stride,
+                                     usize axis_len, usize outer_count,
+                                     MutArrayRef<f64> out) noexcept;
+[[nodiscard]] Error trapz_along_axis(ArrayRef<c64> y, ArrayRef<f64> x, usize inner_stride,
+                                     usize axis_len, usize outer_count,
+                                     MutArrayRef<c64> out) noexcept;
+
+/// General N-D column-major axis cumulative trapezoidal integral (unit, vector `x_vec`, or tensor `x_full`), alias-safe.
+[[nodiscard]] Error cumtrapz_along_axis(ArrayRef<f64> y, ArrayRef<f64> x_vec,
+                                        ArrayRef<f64> x_full, usize inner_stride, usize axis_len,
+                                        usize outer_count, MutArrayRef<f64> out) noexcept;
+[[nodiscard]] Error cumtrapz_along_axis(ArrayRef<c64> y, ArrayRef<f64> x_vec,
+                                        ArrayRef<f64> x_full, usize inner_stride, usize axis_len,
+                                        usize outer_count, MutArrayRef<c64> out) noexcept;
+
 // ============================================================================
 // Finite-Difference Calculus (gradient, del2)
 // ============================================================================
@@ -177,6 +208,8 @@ using Fn3C = FunctionRef<c64(f64, f64, f64)>;
 [[nodiscard]] Error gradient_strided(StridedVecRef<f64> src, MutStridedVecRef<f64> out) noexcept;
 [[nodiscard]] Error gradient_strided(StridedVecRef<f64> src, f64 h,
                                      MutStridedVecRef<f64> out) noexcept;
+[[nodiscard]] Error gradient_strided(StridedVecRef<f64> src, ArrayRef<f64> x,
+                                     MutStridedVecRef<f64> out) noexcept;
 
 /// Column-major 2D gradients along dim-2 (across columns) and dim-1 (down columns), alias-safe.
 [[nodiscard]] Error gradient_2d_cols(MatRef<f64> src, f64 hx, MutMatRef<f64> out) noexcept;
@@ -185,6 +218,11 @@ using Fn3C = FunctionRef<c64(f64, f64, f64)>;
 /// General N-D column-major axis gradient with uniform spacing `h > 0`, alias-safe.
 [[nodiscard]] Error gradient_along_axis(ArrayRef<f64> src, usize inner_stride, usize axis_len,
                                         usize outer_count, f64 h, MutArrayRef<f64> out) noexcept;
+
+/// General N-D column-major axis gradient with explicit coordinate vector `x`, alias-safe.
+[[nodiscard]] Error gradient_along_axis_coords(ArrayRef<f64> src, ArrayRef<f64> x,
+                                               usize inner_stride, usize axis_len,
+                                               usize outer_count, MutArrayRef<f64> out) noexcept;
 
 /// Contiguous 1D discrete-Laplacian term (`out.size() >= src.size()`, alias-safe).
 [[nodiscard]] Error del2_1d(ArrayRef<f64> src, MutArrayRef<f64> out) noexcept;
@@ -199,6 +237,8 @@ using Fn3C = FunctionRef<c64(f64, f64, f64)>;
 
 /// Column-major 2D discrete Laplacian `0.5 * (del2_cols + del2_rows)` (`out` matches `src` shape).
 [[nodiscard]] Error del2_2d(MatRef<f64> src, f64 h, MutMatRef<f64> out,
+                            Allocator* scratch_alloc = nullptr);
+[[nodiscard]] Error del2_2d(MatRef<f64> src, f64 hx, f64 hy, MutMatRef<f64> out,
                             Allocator* scratch_alloc = nullptr);
 
 } // namespace stem::quad

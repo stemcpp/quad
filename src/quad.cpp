@@ -90,14 +90,14 @@ struct Gk15PairC64 {
     return Gk15PairC64{kv, gv};
 }
 
-[[nodiscard]] Result<c64> adaptive_1d_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol, i32 depth,
-                                          i32 max_depth) {
+[[nodiscard]] Result<IntegralResultC64> adaptive_1d_err_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol,
+                                                      f64 rel_tol, i32 depth, i32 max_depth) {
     KEEL_TRY_ASSIGN(const Gk15PairC64 p, gk15_c64(fn, a, b));
     const f64 err = abs(p.k - p.g);
     if (!is_finite(err)) return ErrorCode::InvalidArgument;
-    const f64 eff_tol = max(abs_tol, kRoundoffFloor * abs(p.k));
+    const f64 eff_tol = max(abs_tol, max(rel_tol, kRoundoffFloor) * abs(p.k));
     if (err <= eff_tol) {
-        return p.k;
+        return IntegralResultC64{p.k, err};
     }
     if (depth >= max_depth) {
         return ErrorCode::NotConverged;
@@ -106,9 +106,18 @@ struct Gk15PairC64 {
     if (mid <= a || mid >= b) {
         return ErrorCode::NotConverged;
     }
-    KEEL_TRY_ASSIGN(const c64 left, adaptive_1d_c64(fn, a, mid, abs_tol * 0.5, depth + 1, max_depth));
-    KEEL_TRY_ASSIGN(const c64 right, adaptive_1d_c64(fn, mid, b, abs_tol * 0.5, depth + 1, max_depth));
-    return left + right;
+    KEEL_TRY_ASSIGN(const IntegralResultC64 left,
+                    adaptive_1d_err_c64(fn, a, mid, abs_tol * 0.5, rel_tol, depth + 1, max_depth));
+    KEEL_TRY_ASSIGN(const IntegralResultC64 right,
+                    adaptive_1d_err_c64(fn, mid, b, abs_tol * 0.5, rel_tol, depth + 1, max_depth));
+    return IntegralResultC64{left.value + right.value, left.err_bound + right.err_bound};
+}
+
+[[nodiscard]] Result<c64> adaptive_1d_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol, i32 depth,
+                                          i32 max_depth) {
+    KEEL_TRY_ASSIGN(const IntegralResultC64 res,
+                    adaptive_1d_err_c64(fn, a, b, abs_tol, 0.0, depth, max_depth));
+    return res.value;
 }
 
 // ============================================================================
@@ -194,9 +203,9 @@ struct Gk15PairC64 {
     return bot + top;
 }
 
-[[nodiscard]] Result<c64> adaptive_2d_c64(BatchFn2C batch_fn, Fn2C scalar_fn, f64 x0, f64 x1,
-                                          f64 y0, f64 y1, f64 tol, i32 depth, i32 max_depth,
-                                          bool& batch_ok) {
+[[nodiscard]] Result<IntegralResultC64> adaptive_2d_err_c64(
+    BatchFn2C batch_fn, Fn2C scalar_fn, f64 x0, f64 x1, f64 y0, f64 y1, f64 tol, f64 rel_tol,
+    i32 depth, i32 max_depth, bool& batch_ok) {
     const f64 half_x = 0.5 * (x1 - x0);
     const f64 mid_x = x0 + half_x;
     const f64 half_y = 0.5 * (y1 - y0);
@@ -277,9 +286,9 @@ struct Gk15PairC64 {
     if (!is_finite(err) || !is_finite(kxy.real()) || !is_finite(kxy.imag())) {
         return ErrorCode::InvalidArgument;
     }
-    const f64 eff_tol = max(tol, kRoundoffFloor * abs(kxy));
+    const f64 eff_tol = max(tol, max(rel_tol, kRoundoffFloor) * abs(kxy));
     if (err <= eff_tol) {
-        return kxy;
+        return IntegralResultC64{kxy, err};
     }
     if (depth >= max_depth) {
         return ErrorCode::NotConverged;
@@ -294,17 +303,21 @@ struct Gk15PairC64 {
     const bool prefer_x =
         (err_x > err_y * 1.25 || (err_y <= err_x * 1.25 && (x1 - x0) >= (y1 - y0)));
     if ((prefer_x && can_split_x) || !can_split_y) {
-        KEEL_TRY_ASSIGN(const c64 left, adaptive_2d_c64(batch_fn, scalar_fn, x0, mid_x, y0, y1,
-                                                        tol * 0.5, depth + 1, max_depth, batch_ok));
-        KEEL_TRY_ASSIGN(const c64 right, adaptive_2d_c64(batch_fn, scalar_fn, mid_x, x1, y0, y1,
-                                                         tol * 0.5, depth + 1, max_depth, batch_ok));
-        return left + right;
+        KEEL_TRY_ASSIGN(const IntegralResultC64 left,
+                        adaptive_2d_err_c64(batch_fn, scalar_fn, x0, mid_x, y0, y1, tol * 0.5,
+                                            rel_tol, depth + 1, max_depth, batch_ok));
+        KEEL_TRY_ASSIGN(const IntegralResultC64 right,
+                        adaptive_2d_err_c64(batch_fn, scalar_fn, mid_x, x1, y0, y1, tol * 0.5,
+                                            rel_tol, depth + 1, max_depth, batch_ok));
+        return IntegralResultC64{left.value + right.value, left.err_bound + right.err_bound};
     }
-    KEEL_TRY_ASSIGN(const c64 bot, adaptive_2d_c64(batch_fn, scalar_fn, x0, x1, y0, mid_y,
-                                                   tol * 0.5, depth + 1, max_depth, batch_ok));
-    KEEL_TRY_ASSIGN(const c64 top, adaptive_2d_c64(batch_fn, scalar_fn, x0, x1, mid_y, y1,
-                                                   tol * 0.5, depth + 1, max_depth, batch_ok));
-    return bot + top;
+    KEEL_TRY_ASSIGN(const IntegralResultC64 bot,
+                    adaptive_2d_err_c64(batch_fn, scalar_fn, x0, x1, y0, mid_y, tol * 0.5, rel_tol,
+                                        depth + 1, max_depth, batch_ok));
+    KEEL_TRY_ASSIGN(const IntegralResultC64 top,
+                    adaptive_2d_err_c64(batch_fn, scalar_fn, x0, x1, mid_y, y1, tol * 0.5, rel_tol,
+                                        depth + 1, max_depth, batch_ok));
+    return IntegralResultC64{bot.value + top.value, bot.err_bound + top.err_bound};
 }
 
 template <typename T>
@@ -391,6 +404,92 @@ template <typename T>
     return Error::ok();
 }
 
+template <typename T>
+[[nodiscard]] Error trapz_along_axis_impl(ArrayRef<T> y, ArrayRef<f64> x, usize inner_stride,
+                                          usize axis_len, usize outer_count,
+                                          MutArrayRef<T> out) noexcept {
+    if (inner_stride == 0 || axis_len == 0 || outer_count == 0) return Error::ok();
+    if (inner_stride > Limits<usize>::kMax / axis_len) return ErrorCode::InvalidArgument;
+    const usize block_stride = inner_stride * axis_len;
+    if (block_stride > Limits<usize>::kMax / outer_count) return ErrorCode::InvalidArgument;
+    const usize total = block_stride * outer_count;
+    if (y.size() < total) return ErrorCode::InvalidArgument;
+    if (inner_stride > Limits<usize>::kMax / outer_count) return ErrorCode::InvalidArgument;
+    const usize out_total = inner_stride * outer_count;
+    if (out.size() < out_total) return ErrorCode::InvalidArgument;
+
+    const bool has_x = !x.empty();
+    if (has_x && x.size() != axis_len) return ErrorCode::InvalidArgument;
+    if (axis_len <= 1) {
+        for (usize k = 0; k < out_total; ++k) out[k] = T{0};
+        return Error::ok();
+    }
+    const StridedVecRef<f64> x_ref = has_x ? StridedVecRef<f64>(x) : StridedVecRef<f64>();
+    for (usize o = 0; o < outer_count; ++o) {
+        const usize o_base = o * block_stride;
+        const usize out_base = o * inner_stride;
+        for (usize in = 0; in < inner_stride; ++in) {
+            const usize base = o_base + in;
+            const StridedVecRef<T> fiber(ArrayRef<T>(y.data() + base, total - base), axis_len,
+                                         inner_stride);
+            if (has_x) {
+                KEEL_TRY_ASSIGN(const T val, trapz_strided(x_ref, fiber));
+                out[out_base + in] = val;
+            } else {
+                out[out_base + in] = trapz_strided(fiber, 1.0);
+            }
+        }
+    }
+    return Error::ok();
+}
+
+template <typename T>
+[[nodiscard]] Error cumtrapz_along_axis_impl(ArrayRef<T> y, ArrayRef<f64> x_vec,
+                                             ArrayRef<f64> x_full, usize inner_stride,
+                                             usize axis_len, usize outer_count,
+                                             MutArrayRef<T> out) noexcept {
+    if (inner_stride == 0 || axis_len == 0 || outer_count == 0) return Error::ok();
+    if (inner_stride > Limits<usize>::kMax / axis_len) return ErrorCode::InvalidArgument;
+    const usize block_stride = inner_stride * axis_len;
+    if (block_stride > Limits<usize>::kMax / outer_count) return ErrorCode::InvalidArgument;
+    const usize total = block_stride * outer_count;
+    if (y.size() < total || out.size() < total) return ErrorCode::InvalidArgument;
+
+    const bool has_vec = !x_vec.empty();
+    const bool has_full = !x_full.empty();
+    if (has_vec && has_full) return ErrorCode::InvalidArgument;
+    if (has_vec && x_vec.size() != axis_len) return ErrorCode::InvalidArgument;
+    if (has_full && x_full.size() < total) return ErrorCode::InvalidArgument;
+
+    if (axis_len <= 1) {
+        for (usize k = 0; k < total; ++k) out[k] = T{0};
+        return Error::ok();
+    }
+    const StridedVecRef<f64> x_vec_ref =
+        has_vec ? StridedVecRef<f64>(x_vec) : StridedVecRef<f64>();
+    for (usize o = 0; o < outer_count; ++o) {
+        const usize o_base = o * block_stride;
+        for (usize in = 0; in < inner_stride; ++in) {
+            const usize base = o_base + in;
+            const usize rem = total - base;
+            const StridedVecRef<T> y_fiber(ArrayRef<T>(y.data() + base, rem), axis_len,
+                                           inner_stride);
+            const MutStridedVecRef<T> out_fiber(MutArrayRef<T>(out.data() + base, rem), axis_len,
+                                                inner_stride);
+            if (has_vec) {
+                KEEL_TRY(cumtrapz_strided(x_vec_ref, y_fiber, out_fiber));
+            } else if (has_full) {
+                const StridedVecRef<f64> x_fiber(ArrayRef<f64>(x_full.data() + base, rem),
+                                                 axis_len, inner_stride);
+                KEEL_TRY(cumtrapz_strided(x_fiber, y_fiber, out_fiber));
+            } else {
+                KEEL_TRY(cumtrapz_strided(y_fiber, out_fiber));
+            }
+        }
+    }
+    return Error::ok();
+}
+
 } // namespace
 
 // ============================================================================
@@ -446,15 +545,29 @@ Result<c64> integral_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol, i32 max_depth) {
         max_depth < 0) {
         return ErrorCode::InvalidArgument;
     }
+    KEEL_TRY_ASSIGN(const IntegralResultC64 res,
+                    integral_err_c64(fn, a, b, abs_tol, 0.0, max_depth));
+    return res.value;
+}
+
+Result<IntegralResultC64> integral_err_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol, f64 rel_tol,
+                                           i32 max_depth) {
+    if (fn.empty() || !is_finite(a) || !is_finite(b) || !is_finite(abs_tol) ||
+        !is_finite(rel_tol) || abs_tol < 0.0 || rel_tol < 0.0 ||
+        (abs_tol == 0.0 && rel_tol == 0.0) || max_depth < 0) {
+        return ErrorCode::InvalidArgument;
+    }
     f64 sign = 1.0;
     if (b < a) {
         swap(a, b);
         sign = -1.0;
     }
-    if (a == b) return c64(0.0, 0.0);
+    if (a == b) return IntegralResultC64{c64(0.0, 0.0), 0.0};
     const i32 depth_limit = min(max_depth, kMaxDepth1D);
-    KEEL_TRY_ASSIGN(const c64 val, adaptive_1d_c64(fn, a, b, abs_tol, 0, depth_limit));
-    return sign * val;
+    KEEL_TRY_ASSIGN(IntegralResultC64 res,
+                    adaptive_1d_err_c64(fn, a, b, abs_tol, rel_tol, 0, depth_limit));
+    res.value *= sign;
+    return res;
 }
 
 Result<f64> integral2(Fn2 fn, f64 a, f64 b, f64 c, f64 d, f64 abs_tol, i32 max_depth) {
@@ -488,6 +601,19 @@ Result<c64> integral2_batch_c64(BatchFn2C batch_fn, Fn2C scalar_fn, f64 a, f64 b
         max_depth < 0) {
         return ErrorCode::InvalidArgument;
     }
+    KEEL_TRY_ASSIGN(const IntegralResultC64 res,
+                    integral2_batch_err_c64(batch_fn, scalar_fn, a, b, c, d, abs_tol, 0.0, max_depth));
+    return res.value;
+}
+
+Result<IntegralResultC64> integral2_batch_err_c64(BatchFn2C batch_fn, Fn2C scalar_fn, f64 a, f64 b,
+                                                  f64 c, f64 d, f64 abs_tol, f64 rel_tol,
+                                                  i32 max_depth) {
+    if ((scalar_fn.empty() && batch_fn.empty()) || !is_finite(a) || !is_finite(b) ||
+        !is_finite(c) || !is_finite(d) || !is_finite(abs_tol) || !is_finite(rel_tol) ||
+        abs_tol < 0.0 || rel_tol < 0.0 || (abs_tol == 0.0 && rel_tol == 0.0) || max_depth < 0) {
+        return ErrorCode::InvalidArgument;
+    }
     f64 sign = 1.0;
     if (b < a) {
         swap(a, b);
@@ -497,12 +623,14 @@ Result<c64> integral2_batch_c64(BatchFn2C batch_fn, Fn2C scalar_fn, f64 a, f64 b
         swap(c, d);
         sign = -sign;
     }
-    if (a == b || c == d) return c64(0.0, 0.0);
+    if (a == b || c == d) return IntegralResultC64{c64(0.0, 0.0), 0.0};
     const i32 depth_limit = min(max_depth, kMaxDepth2D);
     bool batch_ok = !batch_fn.empty();
-    KEEL_TRY_ASSIGN(const c64 val, adaptive_2d_c64(batch_fn, scalar_fn, a, b, c, d, abs_tol, 0,
-                                                   depth_limit, batch_ok));
-    return sign * val;
+    KEEL_TRY_ASSIGN(IntegralResultC64 res,
+                    adaptive_2d_err_c64(batch_fn, scalar_fn, a, b, c, d, abs_tol, rel_tol, 0,
+                                        depth_limit, batch_ok));
+    res.value *= sign;
+    return res;
 }
 
 Result<f64> integral3(Fn3 fn, f64 a, f64 b, f64 c, f64 d, f64 e, f64 f, f64 abs_tol,
@@ -771,6 +899,28 @@ Error cumtrapz_rows(MatRef<c64> y, ArrayRef<f64> x_vec, MatRef<f64> x_mat,
     return cumtrapz_rows_impl(y, x_vec, x_mat, out);
 }
 
+Error trapz_along_axis(ArrayRef<f64> y, ArrayRef<f64> x, usize inner_stride, usize axis_len,
+                       usize outer_count, MutArrayRef<f64> out) noexcept {
+    return trapz_along_axis_impl(y, x, inner_stride, axis_len, outer_count, out);
+}
+
+Error trapz_along_axis(ArrayRef<c64> y, ArrayRef<f64> x, usize inner_stride, usize axis_len,
+                       usize outer_count, MutArrayRef<c64> out) noexcept {
+    return trapz_along_axis_impl(y, x, inner_stride, axis_len, outer_count, out);
+}
+
+Error cumtrapz_along_axis(ArrayRef<f64> y, ArrayRef<f64> x_vec, ArrayRef<f64> x_full,
+                          usize inner_stride, usize axis_len, usize outer_count,
+                          MutArrayRef<f64> out) noexcept {
+    return cumtrapz_along_axis_impl(y, x_vec, x_full, inner_stride, axis_len, outer_count, out);
+}
+
+Error cumtrapz_along_axis(ArrayRef<c64> y, ArrayRef<f64> x_vec, ArrayRef<f64> x_full,
+                          usize inner_stride, usize axis_len, usize outer_count,
+                          MutArrayRef<c64> out) noexcept {
+    return cumtrapz_along_axis_impl(y, x_vec, x_full, inner_stride, axis_len, outer_count, out);
+}
+
 // ============================================================================
 // Finite-Difference Calculus
 // ============================================================================
@@ -814,25 +964,33 @@ Error gradient_1d(ArrayRef<f64> src, f64 h, MutArrayRef<f64> out) noexcept {
                             MutStridedVecRef<f64>(out, src.size(), 1));
 }
 
-Error gradient_1d(ArrayRef<f64> src, ArrayRef<f64> x, MutArrayRef<f64> out) noexcept {
+Error gradient_strided(StridedVecRef<f64> src, ArrayRef<f64> x,
+                       MutStridedVecRef<f64> out) noexcept {
     const usize n = src.size();
     if (x.size() != n || out.size() < n) return ErrorCode::InvalidArgument;
     if (n == 0) return Error::ok();
     if (n == 1) {
-        out[0] = 0.0;
+        out(0) = 0.0;
         return Error::ok();
     }
-    f64 prev = src[0];
-    f64 curr = src[1];
-    out[0] = (curr - prev) / (x[1] - x[0]);
+    f64 prev = src(0);
+    f64 curr = src(1);
+    out(0) = (curr - prev) / (x[1] - x[0]);
     for (usize i = 1; i + 1 < n; ++i) {
-        const f64 next = src[i + 1];
-        out[i] = (next - prev) / (x[i + 1] - x[i - 1]);
+        const f64 next = src(i + 1);
+        out(i) = (next - prev) / (x[i + 1] - x[i - 1]);
         prev = curr;
         curr = next;
     }
-    out[n - 1] = (curr - prev) / (x[n - 1] - x[n - 2]);
+    out(n - 1) = (curr - prev) / (x[n - 1] - x[n - 2]);
     return Error::ok();
+}
+
+Error gradient_1d(ArrayRef<f64> src, ArrayRef<f64> x, MutArrayRef<f64> out) noexcept {
+    const usize n = src.size();
+    if (x.size() != n || out.size() < n) return ErrorCode::InvalidArgument;
+    if (n == 0) return Error::ok();
+    return gradient_strided(StridedVecRef<f64>(src, n, 1), x, MutStridedVecRef<f64>(out, n, 1));
 }
 
 Error gradient_2d_cols(MatRef<f64> src, f64 hx, MutMatRef<f64> out) noexcept {
@@ -886,6 +1044,45 @@ Error gradient_along_axis(ArrayRef<f64> src, usize inner_stride, usize axis_len,
             KEEL_TRY(gradient_strided(
                 StridedVecRef<f64>(ArrayRef<f64>(src.data() + base, rem), axis_len, inner_stride),
                 h,
+                MutStridedVecRef<f64>(MutArrayRef<f64>(out.data() + base, rem), axis_len,
+                                      inner_stride)));
+        }
+    }
+    return Error::ok();
+}
+
+Error gradient_along_axis_coords(ArrayRef<f64> src, ArrayRef<f64> x, usize inner_stride,
+                                 usize axis_len, usize outer_count,
+                                 MutArrayRef<f64> out) noexcept {
+    if (inner_stride == 0 || axis_len == 0 || outer_count == 0) {
+        return x.size() == axis_len ? Error::ok() : ErrorCode::InvalidArgument;
+    }
+    if (x.size() != axis_len) return ErrorCode::InvalidArgument;
+    if (inner_stride > Limits<usize>::kMax / axis_len) return ErrorCode::InvalidArgument;
+    const usize block_stride = inner_stride * axis_len;
+    if (block_stride > Limits<usize>::kMax / outer_count) return ErrorCode::InvalidArgument;
+    const usize total = block_stride * outer_count;
+    if (src.size() < total || out.size() < total) return ErrorCode::InvalidArgument;
+
+    if (axis_len == 1) {
+        for (usize i = 0; i < total; ++i) out[i] = 0.0;
+        return Error::ok();
+    }
+    if (inner_stride == 1) {
+        for (usize o = 0; o < outer_count; ++o) {
+            const usize off = o * axis_len;
+            KEEL_TRY(gradient_1d(src.slice(off, axis_len), x, out.slice(off, axis_len)));
+        }
+        return Error::ok();
+    }
+    for (usize o = 0; o < outer_count; ++o) {
+        const usize o_base = o * block_stride;
+        for (usize in = 0; in < inner_stride; ++in) {
+            const usize base = o_base + in;
+            const usize rem = total - base;
+            KEEL_TRY(gradient_strided(
+                StridedVecRef<f64>(ArrayRef<f64>(src.data() + base, rem), axis_len, inner_stride),
+                x,
                 MutStridedVecRef<f64>(MutArrayRef<f64>(out.data() + base, rem), axis_len,
                                       inner_stride)));
         }
@@ -949,7 +1146,12 @@ Error del2_1d_scaled(ArrayRef<f64> src, f64 h, MutArrayRef<f64> out) noexcept {
 }
 
 Error del2_2d(MatRef<f64> src, f64 h, MutMatRef<f64> out, Allocator* scratch_alloc) {
-    if (out.rows() != src.rows() || out.cols() != src.cols() || !(h > 0.0) || !is_finite(h)) {
+    return del2_2d(src, h, h, out, scratch_alloc);
+}
+
+Error del2_2d(MatRef<f64> src, f64 hx, f64 hy, MutMatRef<f64> out, Allocator* scratch_alloc) {
+    if (out.rows() != src.rows() || out.cols() != src.cols() || !(hx > 0.0) || !is_finite(hx) ||
+        !(hy > 0.0) || !is_finite(hy)) {
         return ErrorCode::InvalidArgument;
     }
     if (src.empty()) return Error::ok();
@@ -966,10 +1168,10 @@ Error del2_2d(MatRef<f64> src, f64 h, MutMatRef<f64> out, Allocator* scratch_all
     MutMatRef<f64> cols_mat(g_cols.as_mut_ref(), rows, cols);
     MutMatRef<f64> rows_mat(g_rows.as_mut_ref(), rows, cols);
     for (usize c = 0; c < cols; ++c) {
-        KEEL_TRY(del2_1d(src.col(c), h, cols_mat.col(c)));
+        KEEL_TRY(del2_1d(src.col(c), hy, cols_mat.col(c)));
     }
     for (usize r = 0; r < rows; ++r) {
-        KEEL_TRY(del2_strided(src.row(r), h, rows_mat.row(r)));
+        KEEL_TRY(del2_strided(src.row(r), hx, rows_mat.row(r)));
     }
     f64* out_ptr = out.data();
     for (usize k = 0; k < total; ++k) {
