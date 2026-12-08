@@ -1,5 +1,7 @@
 #include "stem/quad.h"
 
+#include "keel/array.h"
+
 using namespace keel;
 
 namespace stem::quad {
@@ -303,6 +305,90 @@ struct Gk15PairC64 {
     KEEL_TRY_ASSIGN(const c64 top, adaptive_2d_c64(batch_fn, scalar_fn, x0, x1, mid_y, y1,
                                                    tol * 0.5, depth + 1, max_depth, batch_ok));
     return bot + top;
+}
+
+template <typename T>
+[[nodiscard]] Error trapz_cols_impl(MatRef<T> y, ArrayRef<f64> x, MutArrayRef<T> out) noexcept {
+    if (out.size() < y.cols()) return ErrorCode::InvalidArgument;
+    const bool has_x = !x.empty();
+    if (has_x && x.size() != y.rows()) return ErrorCode::InvalidArgument;
+    if (y.empty()) return Error::ok();
+    for (usize c = 0; c < y.cols(); ++c) {
+        if (has_x) {
+            KEEL_TRY_ASSIGN(const T val, trapz(x, y.col(c)));
+            out[c] = val;
+        } else {
+            out[c] = trapz(y.col(c), 1.0);
+        }
+    }
+    return Error::ok();
+}
+
+template <typename T>
+[[nodiscard]] Error trapz_rows_impl(MatRef<T> y, ArrayRef<f64> x, MutArrayRef<T> out) noexcept {
+    if (out.size() < y.rows()) return ErrorCode::InvalidArgument;
+    const bool has_x = !x.empty();
+    if (has_x && x.size() != y.cols()) return ErrorCode::InvalidArgument;
+    if (y.empty()) return Error::ok();
+    const StridedVecRef<f64> x_strided = has_x ? StridedVecRef<f64>(x) : StridedVecRef<f64>();
+    for (usize r = 0; r < y.rows(); ++r) {
+        if (has_x) {
+            KEEL_TRY_ASSIGN(const T val, trapz_strided(x_strided, y.row(r)));
+            out[r] = val;
+        } else {
+            out[r] = trapz_strided(y.row(r), 1.0);
+        }
+    }
+    return Error::ok();
+}
+
+template <typename T>
+[[nodiscard]] Error cumtrapz_cols_impl(MatRef<T> y, ArrayRef<f64> x_vec, MatRef<f64> x_mat,
+                                       MutMatRef<T> out) noexcept {
+    if (out.rows() != y.rows() || out.cols() != y.cols()) return ErrorCode::InvalidArgument;
+    const bool has_vec = !x_vec.empty();
+    const bool has_mat = !x_mat.empty();
+    if (has_vec && has_mat) return ErrorCode::InvalidArgument;
+    if (has_vec && x_vec.size() != y.rows()) return ErrorCode::InvalidArgument;
+    if (has_mat && (x_mat.rows() != y.rows() || x_mat.cols() != y.cols())) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (y.empty()) return Error::ok();
+    for (usize c = 0; c < y.cols(); ++c) {
+        if (has_vec) {
+            KEEL_TRY(cumtrapz(x_vec, y.col(c), out.col(c)));
+        } else if (has_mat) {
+            KEEL_TRY(cumtrapz(x_mat.col(c), y.col(c), out.col(c)));
+        } else {
+            KEEL_TRY(cumtrapz(y.col(c), out.col(c)));
+        }
+    }
+    return Error::ok();
+}
+
+template <typename T>
+[[nodiscard]] Error cumtrapz_rows_impl(MatRef<T> y, ArrayRef<f64> x_vec, MatRef<f64> x_mat,
+                                       MutMatRef<T> out) noexcept {
+    if (out.rows() != y.rows() || out.cols() != y.cols()) return ErrorCode::InvalidArgument;
+    const bool has_vec = !x_vec.empty();
+    const bool has_mat = !x_mat.empty();
+    if (has_vec && has_mat) return ErrorCode::InvalidArgument;
+    if (has_vec && x_vec.size() != y.cols()) return ErrorCode::InvalidArgument;
+    if (has_mat && (x_mat.rows() != y.rows() || x_mat.cols() != y.cols())) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (y.empty()) return Error::ok();
+    const StridedVecRef<f64> x_vec_strided = has_vec ? StridedVecRef<f64>(x_vec) : StridedVecRef<f64>();
+    for (usize r = 0; r < y.rows(); ++r) {
+        if (has_vec) {
+            KEEL_TRY(cumtrapz_strided(x_vec_strided, y.row(r), out.row(r)));
+        } else if (has_mat) {
+            KEEL_TRY(cumtrapz_strided(x_mat.row(r), y.row(r), out.row(r)));
+        } else {
+            KEEL_TRY(cumtrapz_strided(y.row(r), out.row(r)));
+        }
+    }
+    return Error::ok();
 }
 
 } // namespace
@@ -649,6 +735,42 @@ Error cumtrapz(ArrayRef<f64> x, ArrayRef<c64> y, MutArrayRef<c64> out) noexcept 
                             MutStridedVecRef<c64>(out, y.size(), 1));
 }
 
+Error trapz_cols(MatRef<f64> y, ArrayRef<f64> x, MutArrayRef<f64> out) noexcept {
+    return trapz_cols_impl(y, x, out);
+}
+
+Error trapz_cols(MatRef<c64> y, ArrayRef<f64> x, MutArrayRef<c64> out) noexcept {
+    return trapz_cols_impl(y, x, out);
+}
+
+Error trapz_rows(MatRef<f64> y, ArrayRef<f64> x, MutArrayRef<f64> out) noexcept {
+    return trapz_rows_impl(y, x, out);
+}
+
+Error trapz_rows(MatRef<c64> y, ArrayRef<f64> x, MutArrayRef<c64> out) noexcept {
+    return trapz_rows_impl(y, x, out);
+}
+
+Error cumtrapz_cols(MatRef<f64> y, ArrayRef<f64> x_vec, MatRef<f64> x_mat,
+                    MutMatRef<f64> out) noexcept {
+    return cumtrapz_cols_impl(y, x_vec, x_mat, out);
+}
+
+Error cumtrapz_cols(MatRef<c64> y, ArrayRef<f64> x_vec, MatRef<f64> x_mat,
+                    MutMatRef<c64> out) noexcept {
+    return cumtrapz_cols_impl(y, x_vec, x_mat, out);
+}
+
+Error cumtrapz_rows(MatRef<f64> y, ArrayRef<f64> x_vec, MatRef<f64> x_mat,
+                    MutMatRef<f64> out) noexcept {
+    return cumtrapz_rows_impl(y, x_vec, x_mat, out);
+}
+
+Error cumtrapz_rows(MatRef<c64> y, ArrayRef<f64> x_vec, MatRef<f64> x_mat,
+                    MutMatRef<c64> out) noexcept {
+    return cumtrapz_rows_impl(y, x_vec, x_mat, out);
+}
+
 // ============================================================================
 // Finite-Difference Calculus
 // ============================================================================
@@ -690,6 +812,85 @@ Error gradient_1d(ArrayRef<f64> src, f64 h, MutArrayRef<f64> out) noexcept {
     if (src.empty()) return Error::ok();
     return gradient_strided(StridedVecRef<f64>(src, src.size(), 1), h,
                             MutStridedVecRef<f64>(out, src.size(), 1));
+}
+
+Error gradient_1d(ArrayRef<f64> src, ArrayRef<f64> x, MutArrayRef<f64> out) noexcept {
+    const usize n = src.size();
+    if (x.size() != n || out.size() < n) return ErrorCode::InvalidArgument;
+    if (n == 0) return Error::ok();
+    if (n == 1) {
+        out[0] = 0.0;
+        return Error::ok();
+    }
+    f64 prev = src[0];
+    f64 curr = src[1];
+    out[0] = (curr - prev) / (x[1] - x[0]);
+    for (usize i = 1; i + 1 < n; ++i) {
+        const f64 next = src[i + 1];
+        out[i] = (next - prev) / (x[i + 1] - x[i - 1]);
+        prev = curr;
+        curr = next;
+    }
+    out[n - 1] = (curr - prev) / (x[n - 1] - x[n - 2]);
+    return Error::ok();
+}
+
+Error gradient_2d_cols(MatRef<f64> src, f64 hx, MutMatRef<f64> out) noexcept {
+    if (out.rows() != src.rows() || out.cols() != src.cols() || !(hx > 0.0) || !is_finite(hx)) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (src.empty()) return Error::ok();
+    for (usize r = 0; r < src.rows(); ++r) {
+        KEEL_TRY(gradient_strided(src.row(r), hx, out.row(r)));
+    }
+    return Error::ok();
+}
+
+Error gradient_2d_rows(MatRef<f64> src, f64 hy, MutMatRef<f64> out) noexcept {
+    if (out.rows() != src.rows() || out.cols() != src.cols() || !(hy > 0.0) || !is_finite(hy)) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (src.empty()) return Error::ok();
+    for (usize c = 0; c < src.cols(); ++c) {
+        KEEL_TRY(gradient_1d(src.col(c), hy, out.col(c)));
+    }
+    return Error::ok();
+}
+
+Error gradient_along_axis(ArrayRef<f64> src, usize inner_stride, usize axis_len, usize outer_count,
+                          f64 h, MutArrayRef<f64> out) noexcept {
+    if (!(h > 0.0) || !is_finite(h)) return ErrorCode::InvalidArgument;
+    if (inner_stride == 0 || axis_len == 0 || outer_count == 0) return Error::ok();
+    if (inner_stride > Limits<usize>::kMax / axis_len) return ErrorCode::InvalidArgument;
+    const usize block_stride = inner_stride * axis_len;
+    if (block_stride > Limits<usize>::kMax / outer_count) return ErrorCode::InvalidArgument;
+    const usize total = block_stride * outer_count;
+    if (src.size() < total || out.size() < total) return ErrorCode::InvalidArgument;
+
+    if (axis_len == 1) {
+        for (usize i = 0; i < total; ++i) out[i] = 0.0;
+        return Error::ok();
+    }
+    if (inner_stride == 1) {
+        for (usize o = 0; o < outer_count; ++o) {
+            const usize off = o * axis_len;
+            KEEL_TRY(gradient_1d(src.slice(off, axis_len), h, out.slice(off, axis_len)));
+        }
+        return Error::ok();
+    }
+    for (usize o = 0; o < outer_count; ++o) {
+        const usize o_base = o * block_stride;
+        for (usize in = 0; in < inner_stride; ++in) {
+            const usize base = o_base + in;
+            const usize rem = total - base;
+            KEEL_TRY(gradient_strided(
+                StridedVecRef<f64>(ArrayRef<f64>(src.data() + base, rem), axis_len, inner_stride),
+                h,
+                MutStridedVecRef<f64>(MutArrayRef<f64>(out.data() + base, rem), axis_len,
+                                      inner_stride)));
+        }
+    }
+    return Error::ok();
 }
 
 Error del2_strided(StridedVecRef<f64> src, MutStridedVecRef<f64> out) noexcept {
@@ -735,6 +936,46 @@ Error del2_1d(ArrayRef<f64> src, f64 h, MutArrayRef<f64> out) noexcept {
     if (src.empty()) return Error::ok();
     return del2_strided(StridedVecRef<f64>(src, src.size(), 1), h,
                         MutStridedVecRef<f64>(out, src.size(), 1));
+}
+
+Error del2_1d_scaled(ArrayRef<f64> src, f64 h, MutArrayRef<f64> out) noexcept {
+    if (!(h > 0.0) || !is_finite(h) || out.size() < src.size()) return ErrorCode::InvalidArgument;
+    if (src.empty()) return Error::ok();
+    KEEL_TRY(del2_1d(src, h, out));
+    for (usize i = 0; i < src.size(); ++i) {
+        out[i] *= 0.5;
+    }
+    return Error::ok();
+}
+
+Error del2_2d(MatRef<f64> src, f64 h, MutMatRef<f64> out, Allocator* scratch_alloc) {
+    if (out.rows() != src.rows() || out.cols() != src.cols() || !(h > 0.0) || !is_finite(h)) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (src.empty()) return Error::ok();
+
+    const usize rows = src.rows();
+    const usize cols = src.cols();
+    const usize total = rows * cols;
+    Allocator* alloc = scratch_alloc ? scratch_alloc : default_allocator();
+    Array<f64> g_cols(alloc);
+    Array<f64> g_rows(alloc);
+    g_cols.resize(total);
+    g_rows.resize(total);
+
+    MutMatRef<f64> cols_mat(g_cols.as_mut_ref(), rows, cols);
+    MutMatRef<f64> rows_mat(g_rows.as_mut_ref(), rows, cols);
+    for (usize c = 0; c < cols; ++c) {
+        KEEL_TRY(del2_1d(src.col(c), h, cols_mat.col(c)));
+    }
+    for (usize r = 0; r < rows; ++r) {
+        KEEL_TRY(del2_strided(src.row(r), h, rows_mat.row(r)));
+    }
+    f64* out_ptr = out.data();
+    for (usize k = 0; k < total; ++k) {
+        out_ptr[k] = 0.5 * (g_cols[k] + g_rows[k]);
+    }
+    return Error::ok();
 }
 
 } // namespace stem::quad

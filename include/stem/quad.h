@@ -6,23 +6,28 @@
 #include "keel/function_ref.h"
 #include "keel/math.h"
 #include "keel/md_ref.h"
+#include "keel/memory.h"
 #include "keel/ref.h"
 #include "keel/result.h"
 #include "keel/static_array.h"
 
 namespace stem::quad {
 
+using keel::Allocator;
 using keel::ArrayRef;
 using keel::c64;
 using keel::Error;
 using keel::f64;
 using keel::FunctionRef;
 using keel::i32;
+using keel::MatRef;
 using keel::MutArrayRef;
+using keel::MutMatRef;
 using keel::MutStridedVecRef;
 using keel::Result;
 using keel::StaticArray;
 using keel::StridedVecRef;
+using keel::usize;
 
 // ============================================================================
 // 15-point Gauss-Kronrod (G7/K15) nodes and weights on [-1, 1]
@@ -119,6 +124,14 @@ using Fn3C = FunctionRef<c64(f64, f64, f64)>;
 [[nodiscard]] Result<f64> trapz_strided(StridedVecRef<f64> x, StridedVecRef<f64> y) noexcept;
 [[nodiscard]] Result<c64> trapz_strided(StridedVecRef<f64> x, StridedVecRef<c64> y) noexcept;
 
+/// Matrix column-wise trapezoidal integral (`out.size() >= y.cols()`).
+[[nodiscard]] Error trapz_cols(MatRef<f64> y, ArrayRef<f64> x, MutArrayRef<f64> out) noexcept;
+[[nodiscard]] Error trapz_cols(MatRef<c64> y, ArrayRef<f64> x, MutArrayRef<c64> out) noexcept;
+
+/// Matrix row-wise trapezoidal integral (`out.size() >= y.rows()`).
+[[nodiscard]] Error trapz_rows(MatRef<f64> y, ArrayRef<f64> x, MutArrayRef<f64> out) noexcept;
+[[nodiscard]] Error trapz_rows(MatRef<c64> y, ArrayRef<f64> x, MutArrayRef<c64> out) noexcept;
+
 /// Contiguous cumulative trapezoidal integral (`out.size() >= y.size()`, alias-safe).
 [[nodiscard]] Error cumtrapz(ArrayRef<f64> y, MutArrayRef<f64> out) noexcept;
 [[nodiscard]] Error cumtrapz(ArrayRef<f64> y, f64 dx, MutArrayRef<f64> out) noexcept;
@@ -139,6 +152,18 @@ using Fn3C = FunctionRef<c64(f64, f64, f64)>;
 [[nodiscard]] Error cumtrapz_strided(StridedVecRef<f64> x, StridedVecRef<c64> y,
                                      MutStridedVecRef<c64> out) noexcept;
 
+/// Matrix column-wise cumulative trapezoidal integral (unit spacing, vector `x_vec`, or matrix `x_mat`).
+[[nodiscard]] Error cumtrapz_cols(MatRef<f64> y, ArrayRef<f64> x_vec, MatRef<f64> x_mat,
+                                  MutMatRef<f64> out) noexcept;
+[[nodiscard]] Error cumtrapz_cols(MatRef<c64> y, ArrayRef<f64> x_vec, MatRef<f64> x_mat,
+                                  MutMatRef<c64> out) noexcept;
+
+/// Matrix row-wise cumulative trapezoidal integral (unit spacing, vector `x_vec`, or matrix `x_mat`).
+[[nodiscard]] Error cumtrapz_rows(MatRef<f64> y, ArrayRef<f64> x_vec, MatRef<f64> x_mat,
+                                  MutMatRef<f64> out) noexcept;
+[[nodiscard]] Error cumtrapz_rows(MatRef<c64> y, ArrayRef<f64> x_vec, MatRef<f64> x_mat,
+                                  MutMatRef<c64> out) noexcept;
+
 // ============================================================================
 // Finite-Difference Calculus (gradient, del2)
 // ============================================================================
@@ -146,19 +171,34 @@ using Fn3C = FunctionRef<c64(f64, f64, f64)>;
 /// Contiguous 1D gradient (`out.size() >= src.size()`, alias-safe).
 [[nodiscard]] Error gradient_1d(ArrayRef<f64> src, MutArrayRef<f64> out) noexcept;
 [[nodiscard]] Error gradient_1d(ArrayRef<f64> src, f64 h, MutArrayRef<f64> out) noexcept;
+[[nodiscard]] Error gradient_1d(ArrayRef<f64> src, ArrayRef<f64> x, MutArrayRef<f64> out) noexcept;
 
 /// Strided 1D gradient (`out.size() >= src.size()`, alias-safe).
 [[nodiscard]] Error gradient_strided(StridedVecRef<f64> src, MutStridedVecRef<f64> out) noexcept;
 [[nodiscard]] Error gradient_strided(StridedVecRef<f64> src, f64 h,
                                      MutStridedVecRef<f64> out) noexcept;
 
+/// Column-major 2D gradients along dim-2 (across columns) and dim-1 (down columns), alias-safe.
+[[nodiscard]] Error gradient_2d_cols(MatRef<f64> src, f64 hx, MutMatRef<f64> out) noexcept;
+[[nodiscard]] Error gradient_2d_rows(MatRef<f64> src, f64 hy, MutMatRef<f64> out) noexcept;
+
+/// General N-D column-major axis gradient with uniform spacing `h > 0`, alias-safe.
+[[nodiscard]] Error gradient_along_axis(ArrayRef<f64> src, usize inner_stride, usize axis_len,
+                                        usize outer_count, f64 h, MutArrayRef<f64> out) noexcept;
+
 /// Contiguous 1D discrete-Laplacian term (`out.size() >= src.size()`, alias-safe).
 [[nodiscard]] Error del2_1d(ArrayRef<f64> src, MutArrayRef<f64> out) noexcept;
 [[nodiscard]] Error del2_1d(ArrayRef<f64> src, f64 h, MutArrayRef<f64> out) noexcept;
+/// Scaled 1D vector discrete Laplacian (`0.5 * del2_1d`, matching 2D vector convention).
+[[nodiscard]] Error del2_1d_scaled(ArrayRef<f64> src, f64 h, MutArrayRef<f64> out) noexcept;
 
 /// Strided 1D discrete-Laplacian term (`out.size() >= src.size()`, alias-safe).
 [[nodiscard]] Error del2_strided(StridedVecRef<f64> src, MutStridedVecRef<f64> out) noexcept;
 [[nodiscard]] Error del2_strided(StridedVecRef<f64> src, f64 h,
                                  MutStridedVecRef<f64> out) noexcept;
+
+/// Column-major 2D discrete Laplacian `0.5 * (del2_cols + del2_rows)` (`out` matches `src` shape).
+[[nodiscard]] Error del2_2d(MatRef<f64> src, f64 h, MutMatRef<f64> out,
+                            Allocator* scratch_alloc = nullptr);
 
 } // namespace stem::quad

@@ -173,6 +173,224 @@ void test_gradient_and_del2() {
         check_near(d2[i], 1.0, 1e-13, "del2_strided quadratic");
         check_near(d2ip[i], d2[i], 1e-14, "del2_1d in-place");
     }
+
+    // Non-uniform gradient_1d
+    const keel::f64 gx[4] = {0.0, 1.0, 3.0, 6.0};
+    const keel::f64 gy_nu[4] = {0.0, 1.0, 9.0, 36.0}; // y = x^2
+    keel::f64 g_nu[4] = {};
+    check(stem::quad::gradient_1d(gy_nu, gx, g_nu).is_ok(), "gradient_1d nonuniform ok");
+    check_near(g_nu[0], 1.0, 1e-14, "gradient_1d nonuniform[0]");
+    check_near(g_nu[1], 3.0, 1e-14, "gradient_1d nonuniform[1]");
+    check_near(g_nu[2], 7.0, 1e-14, "gradient_1d nonuniform[2]");
+    check_near(g_nu[3], 9.0, 1e-14, "gradient_1d nonuniform[3]");
+
+    keel::f64 g_nu_ip[4] = {0.0, 1.0, 9.0, 36.0};
+    check(stem::quad::gradient_1d(g_nu_ip, gx, g_nu_ip).is_ok(), "gradient_1d nonuniform in-place");
+    for (keel::usize i = 0; i < 4; ++i) {
+        check_near(g_nu_ip[i], g_nu[i], 1e-14, "gradient_1d nonuniform in-place match");
+    }
+    const keel::f64 g_one_x[1] = {2.5};
+    const keel::f64 g_one_y[1] = {7.0};
+    keel::f64 g_one_out[1] = {99.0};
+    check(stem::quad::gradient_1d(g_one_y, g_one_x, g_one_out).is_ok(), "gradient_1d n==1 ok");
+    check_near(g_one_out[0], 0.0, 1e-15, "gradient_1d n==1 zero");
+    check(stem::quad::gradient_1d(keel::ArrayRef<keel::f64>(), keel::ArrayRef<keel::f64>(),
+                                  keel::MutArrayRef<keel::f64>())
+              .is_ok(),
+          "gradient_1d empty ok");
+    check(!stem::quad::gradient_1d(gy_nu, keel::ArrayRef<keel::f64>(gx, 3), g_nu).is_ok(),
+          "gradient_1d nonuniform x mismatch");
+
+    // del2_1d_scaled
+    keel::f64 d2s[5] = {};
+    check(stem::quad::del2_1d_scaled(y, 0.5, d2s).is_ok(), "del2_1d_scaled ok");
+    for (keel::usize i = 0; i < 5; ++i) {
+        check_near(d2s[i], 0.5, 1e-13, "del2_1d_scaled quadratic");
+    }
+    check(!stem::quad::del2_1d_scaled(y, 0.0, d2s).is_ok(), "del2_1d_scaled h==0 rejected");
+    check(!stem::quad::del2_1d_scaled(y, -1.0, d2s).is_ok(), "del2_1d_scaled h<0 rejected");
+}
+
+void test_matrix_and_nd_calculus() {
+    // 3x4 column-major matrix: f(r, c) = 2*r + 3*c
+    const keel::usize rows = 3;
+    const keel::usize cols = 4;
+    keel::f64 mat_data[12] = {};
+    for (keel::usize c = 0; c < cols; ++c) {
+        for (keel::usize r = 0; r < rows; ++r) {
+            mat_data[c * rows + r] =
+                2.0 * keel::as<keel::f64>(r) + 3.0 * keel::as<keel::f64>(c);
+        }
+    }
+    keel::MatRef<keel::f64> src(mat_data, rows, cols);
+    keel::f64 gx_buf[12] = {};
+    keel::f64 gy_buf[12] = {};
+    keel::MutMatRef<keel::f64> gx_out(gx_buf, rows, cols);
+    keel::MutMatRef<keel::f64> gy_out(gy_buf, rows, cols);
+
+    check(stem::quad::gradient_2d_cols(src, 0.5, gx_out).is_ok(), "gradient_2d_cols ok");
+    check(stem::quad::gradient_2d_rows(src, 0.25, gy_out).is_ok(), "gradient_2d_rows ok");
+    for (keel::usize k = 0; k < 12; ++k) {
+        check_near(gx_buf[k], 6.0, 1e-13, "gradient_2d_cols constant slope");
+        check_near(gy_buf[k], 8.0, 1e-13, "gradient_2d_rows constant slope");
+    }
+    check(!stem::quad::gradient_2d_cols(src, 0.0, gx_out).is_ok(), "gradient_2d_cols hx==0");
+    check(!stem::quad::gradient_2d_rows(src, -1.0, gy_out).is_ok(), "gradient_2d_rows hy<0");
+    keel::f64 bad_shape[6] = {};
+    check(!stem::quad::gradient_2d_cols(src, 1.0, keel::MutMatRef<keel::f64>(bad_shape, 2, 3))
+               .is_ok(),
+          "gradient_2d_cols shape mismatch");
+
+    // gradient_along_axis on 2x3x4 tensor: f(i, j, k) = 1*i + 2*j + 5*k
+    keel::f64 t3[24] = {};
+    for (keel::usize k = 0; k < 4; ++k) {
+        for (keel::usize j = 0; j < 3; ++j) {
+            for (keel::usize i = 0; i < 2; ++i) {
+                t3[(k * 3 + j) * 2 + i] = keel::as<keel::f64>(i) + 2.0 * keel::as<keel::f64>(j) +
+                                          5.0 * keel::as<keel::f64>(k);
+            }
+        }
+    }
+    keel::f64 g_ax[24] = {};
+    check(stem::quad::gradient_along_axis(t3, 1, 2, 12, 1.0, g_ax).is_ok(),
+          "gradient_along_axis dim0");
+    for (keel::usize idx = 0; idx < 24; ++idx) {
+        check_near(g_ax[idx], 1.0, 1e-13, "gradient_along_axis dim0 val");
+    }
+    check(stem::quad::gradient_along_axis(t3, 2, 3, 4, 0.5, g_ax).is_ok(),
+          "gradient_along_axis dim1");
+    for (keel::usize idx = 0; idx < 24; ++idx) {
+        check_near(g_ax[idx], 4.0, 1e-13, "gradient_along_axis dim1 val");
+    }
+    check(stem::quad::gradient_along_axis(t3, 6, 4, 1, 2.0, g_ax).is_ok(),
+          "gradient_along_axis dim2");
+    for (keel::usize idx = 0; idx < 24; ++idx) {
+        check_near(g_ax[idx], 2.5, 1e-13, "gradient_along_axis dim2 val");
+    }
+    check(stem::quad::gradient_along_axis(t3, 1, 1, 24, 1.0, g_ax).is_ok(),
+          "gradient_along_axis len==1");
+    for (keel::usize idx = 0; idx < 24; ++idx) {
+        check_near(g_ax[idx], 0.0, 1e-15, "gradient_along_axis len==1 zero");
+    }
+    check(stem::quad::gradient_along_axis(keel::ArrayRef<keel::f64>(), 1, 0, 2, 1.0,
+                                          keel::MutArrayRef<keel::f64>())
+              .is_ok(),
+          "gradient_along_axis empty");
+    check(!stem::quad::gradient_along_axis(t3, 2, 3, 4, 0.0, g_ax).is_ok(),
+          "gradient_along_axis h==0");
+
+    // del2_2d on 4x5 grid: f(r, c) = (r*h)^2 + (c*h)^2 -> del2 == 1.0 everywhere
+    const keel::f64 h = 0.5;
+    keel::f64 qmat[20] = {};
+    for (keel::usize c = 0; c < 5; ++c) {
+        for (keel::usize r = 0; r < 4; ++r) {
+            const keel::f64 yr = keel::as<keel::f64>(r) * h;
+            const keel::f64 xc = keel::as<keel::f64>(c) * h;
+            qmat[c * 4 + r] = yr * yr + xc * xc;
+        }
+    }
+    keel::f64 lmat[20] = {};
+    check(stem::quad::del2_2d(keel::MatRef<keel::f64>(qmat, 4, 5), h,
+                              keel::MutMatRef<keel::f64>(lmat, 4, 5))
+              .is_ok(),
+          "del2_2d ok");
+    for (keel::usize idx = 0; idx < 20; ++idx) {
+        check_near(lmat[idx], 1.0, 1e-13, "del2_2d quadratic");
+    }
+    check(stem::quad::del2_2d(keel::MatRef<keel::f64>(), h, keel::MutMatRef<keel::f64>()).is_ok(),
+          "del2_2d empty ok");
+    check(!stem::quad::del2_2d(keel::MatRef<keel::f64>(qmat, 4, 5), -0.5,
+                               keel::MutMatRef<keel::f64>(lmat, 4, 5))
+               .is_ok(),
+          "del2_2d negative h rejected");
+
+    // trapz_cols / trapz_rows (f64 & c64)
+    // 3x2 col-major: col0 = [1, 2, 4], col1 = [2, 4, 6]
+    const keel::f64 ty_mat[6] = {1.0, 2.0, 4.0, 2.0, 4.0, 6.0};
+    const keel::f64 tx_rows[3] = {0.0, 1.0, 3.0};
+    const keel::f64 tx_cols[2] = {0.0, 2.0};
+    keel::MatRef<keel::f64> ym(ty_mat, 3, 2);
+    keel::f64 tc_out[2] = {};
+    check(stem::quad::trapz_cols(ym, keel::ArrayRef<keel::f64>(), tc_out).is_ok(),
+          "trapz_cols unit ok");
+    check_near(tc_out[0], 4.5, 1e-14, "trapz_cols unit[0]");
+    check_near(tc_out[1], 8.0, 1e-14, "trapz_cols unit[1]");
+    check(stem::quad::trapz_cols(ym, tx_rows, tc_out).is_ok(), "trapz_cols x ok");
+    check_near(tc_out[0], 7.5, 1e-14, "trapz_cols x[0]");
+    check_near(tc_out[1], 13.0, 1e-14, "trapz_cols x[1]");
+
+    keel::f64 tr_out[3] = {};
+    check(stem::quad::trapz_rows(ym, keel::ArrayRef<keel::f64>(), tr_out).is_ok(),
+          "trapz_rows unit ok");
+    check_near(tr_out[0], 1.5, 1e-14, "trapz_rows unit[0]");
+    check_near(tr_out[1], 3.0, 1e-14, "trapz_rows unit[1]");
+    check_near(tr_out[2], 5.0, 1e-14, "trapz_rows unit[2]");
+    check(stem::quad::trapz_rows(ym, tx_cols, tr_out).is_ok(), "trapz_rows x ok");
+    check_near(tr_out[0], 3.0, 1e-14, "trapz_rows x[0]");
+    check_near(tr_out[1], 6.0, 1e-14, "trapz_rows x[1]");
+    check_near(tr_out[2], 10.0, 1e-14, "trapz_rows x[2]");
+
+    const keel::c64 cy_mat[6] = {keel::c64(1.0, 1.0), keel::c64(2.0, -1.0), keel::c64(4.0, 3.0),
+                                 keel::c64(2.0, 0.0), keel::c64(4.0, 2.0),  keel::c64(6.0, 4.0)};
+    keel::MatRef<keel::c64> cym(cy_mat, 3, 2);
+    keel::c64 ctc_out[2] = {};
+    check(stem::quad::trapz_cols(cym, tx_rows, ctc_out).is_ok(), "trapz_cols c64 ok");
+    check_near(ctc_out[0].real(), 7.5, 1e-14, "trapz_cols c64[0] real");
+    check_near(ctc_out[0].imag(), 2.0, 1e-14, "trapz_cols c64[0] imag");
+    keel::c64 ctr_out[3] = {};
+    check(stem::quad::trapz_rows(cym, tx_cols, ctr_out).is_ok(), "trapz_rows c64 ok");
+    check_near(ctr_out[0].real(), 3.0, 1e-14, "trapz_rows c64[0] real");
+    check_near(ctr_out[0].imag(), 1.0, 1e-14, "trapz_rows c64[0] imag");
+
+    // cumtrapz_cols / cumtrapz_rows (3 modes + c64 + error checks)
+    keel::f64 ct_mat[6] = {};
+    keel::MutMatRef<keel::f64> ctm(ct_mat, 3, 2);
+    check(stem::quad::cumtrapz_cols(ym, keel::ArrayRef<keel::f64>(), keel::MatRef<keel::f64>(), ctm)
+              .is_ok(),
+          "cumtrapz_cols unit ok");
+    check_near(ctm(0, 0), 0.0, 1e-14, "cumtrapz_cols unit (0,0)");
+    check_near(ctm(1, 0), 1.5, 1e-14, "cumtrapz_cols unit (1,0)");
+    check_near(ctm(2, 0), 4.5, 1e-14, "cumtrapz_cols unit (2,0)");
+    check_near(ctm(2, 1), 8.0, 1e-14, "cumtrapz_cols unit (2,1)");
+
+    check(stem::quad::cumtrapz_cols(ym, tx_rows, keel::MatRef<keel::f64>(), ctm).is_ok(),
+          "cumtrapz_cols x_vec ok");
+    check_near(ctm(2, 0), 7.5, 1e-14, "cumtrapz_cols x_vec (2,0)");
+    check_near(ctm(2, 1), 13.0, 1e-14, "cumtrapz_cols x_vec (2,1)");
+
+    const keel::f64 x_mat_data[6] = {0.0, 1.0, 3.0, 0.0, 2.0, 6.0};
+    keel::MatRef<keel::f64> xm(x_mat_data, 3, 2);
+    check(stem::quad::cumtrapz_cols(ym, keel::ArrayRef<keel::f64>(), xm, ctm).is_ok(),
+          "cumtrapz_cols x_mat ok");
+    check_near(ctm(2, 0), 7.5, 1e-14, "cumtrapz_cols x_mat (2,0)");
+    check_near(ctm(2, 1), 26.0, 1e-14, "cumtrapz_cols x_mat (2,1)");
+
+    check(stem::quad::cumtrapz_rows(ym, tx_cols, keel::MatRef<keel::f64>(), ctm).is_ok(),
+          "cumtrapz_rows x_vec ok");
+    check_near(ctm(0, 0), 0.0, 1e-14, "cumtrapz_rows x_vec (0,0)");
+    check_near(ctm(0, 1), 3.0, 1e-14, "cumtrapz_rows x_vec (0,1)");
+    check_near(ctm(2, 1), 10.0, 1e-14, "cumtrapz_rows x_vec (2,1)");
+
+    check(stem::quad::cumtrapz_rows(ym, keel::ArrayRef<keel::f64>(), xm, ctm).is_ok(),
+          "cumtrapz_rows x_mat ok");
+    check_near(ctm(1, 1), 3.0, 1e-14, "cumtrapz_rows x_mat (1,1)");
+    check_near(ctm(2, 1), 15.0, 1e-14, "cumtrapz_rows x_mat (2,1)");
+
+    keel::c64 cct_mat[6] = {};
+    keel::MutMatRef<keel::c64> cctm(cct_mat, 3, 2);
+    check(stem::quad::cumtrapz_cols(cym, tx_rows, keel::MatRef<keel::f64>(), cctm).is_ok(),
+          "cumtrapz_cols c64 ok");
+    check_near(cctm(2, 0).real(), 7.5, 1e-14, "cumtrapz_cols c64 (2,0) real");
+    check_near(cctm(2, 0).imag(), 2.0, 1e-14, "cumtrapz_cols c64 (2,0) imag");
+    check(stem::quad::cumtrapz_rows(cym, tx_cols, keel::MatRef<keel::f64>(), cctm).is_ok(),
+          "cumtrapz_rows c64 ok");
+    check_near(cctm(0, 1).real(), 3.0, 1e-14, "cumtrapz_rows c64 (0,1) real");
+    check_near(cctm(0, 1).imag(), 1.0, 1e-14, "cumtrapz_rows c64 (0,1) imag");
+
+    check(!stem::quad::cumtrapz_cols(ym, tx_rows, xm, ctm).is_ok(),
+          "cumtrapz_cols both x_vec and x_mat rejected");
+    check(!stem::quad::cumtrapz_rows(ym, tx_cols, xm, ctm).is_ok(),
+          "cumtrapz_rows both x_vec and x_mat rejected");
 }
 
 void dump_f64_array(const char* name, keel::ArrayRef<keel::f64> v) {
@@ -250,6 +468,7 @@ int main(int argc, char** argv) {
     test_integral_2d_and_3d();
     test_trapz_and_cumtrapz();
     test_gradient_and_del2();
+    test_matrix_and_nd_calculus();
     if (g_failures == 0) {
         keel::println("ALL stem::quad TESTS PASSED");
         return 0;
