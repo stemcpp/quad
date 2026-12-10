@@ -59,6 +59,8 @@ inline constexpr StaticArray<f64, 7> kGaussW = {{
 
 using Fn1 = FunctionRef<f64(f64)>;
 using Fn1C = FunctionRef<c64(f64)>;
+using ContourFnC = FunctionRef<c64(c64)>;
+using VecFn1C = FunctionRef<bool(f64 x, MutArrayRef<c64> out)>;
 using Fn2 = FunctionRef<f64(f64, f64)>;
 using Fn2C = FunctionRef<c64(f64, f64)>;
 /// Optional vectorized 15x15 (225-point) batch evaluator for 2D quadrature.
@@ -72,6 +74,7 @@ using Fn3C = FunctionRef<c64(f64, f64, f64)>;
 struct IntegralResultC64 {
     c64 value;
     f64 err_bound = 0.0;
+    usize func_evals = 0;
 };
 
 /// Single-panel (non-adaptive) 15-point Gauss-Kronrod integral over [a, b].
@@ -89,6 +92,25 @@ struct IntegralResultC64 {
 [[nodiscard]] Result<IntegralResultC64> integral_err_c64(Fn1C fn, f64 a, f64 b,
                                                          f64 abs_tol = 1e-10, f64 rel_tol = 0.0,
                                                          i32 max_depth = 20);
+
+/// Adaptive 15-point Gauss-Kronrod integral along real piecewise path `[a, waypoints..., b]`.
+/// All waypoints must be finite with zero imaginary part.
+[[nodiscard]] Result<IntegralResultC64> integral_waypoints_c64(
+    Fn1C fn, f64 a, f64 b, ArrayRef<c64> waypoints, f64 abs_tol = 1e-10, f64 rel_tol = 0.0,
+    i32 max_depth = 20);
+
+/// Adaptive 15-point Gauss-Kronrod contour integral along straight segments `[a, waypoints..., b]`
+/// in the complex plane (`z(t) = z0 + t * (z1 - z0)`).
+[[nodiscard]] Result<IntegralResultC64> integral_contour_c64(
+    ContourFnC fn, c64 a, c64 b, ArrayRef<c64> waypoints = {}, f64 abs_tol = 1e-10,
+    f64 rel_tol = 0.0, i32 max_depth = 20);
+
+/// Vector-valued (`ArrayValued`) 1D adaptive 15-point Gauss-Kronrod integral over `[a, b]`.
+/// Subdivides when `max_i |K_i - G_i|` exceeds tolerance across all `dim` components.
+[[nodiscard]] Error integral_array_c64(VecFn1C fn, usize dim, f64 a, f64 b, f64 abs_tol,
+                                     f64 rel_tol, i32 max_depth, MutArrayRef<c64> out_vals,
+                                     f64* err_bound_out = nullptr, usize* func_evals_out = nullptr,
+                                     Allocator* alloc = nullptr);
 
 /// Adaptive 2D tensor-product 15x15 Gauss-Kronrod integral over [a, b] x [c, d] (real).
 [[nodiscard]] Result<f64> integral2(Fn2 fn, f64 a, f64 b, f64 c, f64 d, f64 abs_tol = 1e-10,

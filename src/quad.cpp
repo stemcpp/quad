@@ -1,5 +1,6 @@
 #include "stem/quad.h"
 
+#include "keel/arena.h"
 #include "keel/array.h"
 
 using namespace keel;
@@ -97,7 +98,7 @@ struct Gk15PairC64 {
     if (!is_finite(err)) return ErrorCode::InvalidArgument;
     const f64 eff_tol = max(abs_tol, max(rel_tol, kRoundoffFloor) * abs(p.k));
     if (err <= eff_tol) {
-        return IntegralResultC64{p.k, err};
+        return IntegralResultC64{p.k, err, usize{15}};
     }
     if (depth >= max_depth) {
         return ErrorCode::NotConverged;
@@ -110,7 +111,99 @@ struct Gk15PairC64 {
                     adaptive_1d_err_c64(fn, a, mid, abs_tol * 0.5, rel_tol, depth + 1, max_depth));
     KEEL_TRY_ASSIGN(const IntegralResultC64 right,
                     adaptive_1d_err_c64(fn, mid, b, abs_tol * 0.5, rel_tol, depth + 1, max_depth));
-    return IntegralResultC64{left.value + right.value, left.err_bound + right.err_bound};
+    return IntegralResultC64{left.value + right.value, left.err_bound + right.err_bound,
+                             usize{15} + left.func_evals + right.func_evals};
+}
+
+[[nodiscard]] Error adaptive_1d_array_c64(VecFn1C fn, usize dim, f64 a, f64 b, f64 abs_tol,
+                                          f64 rel_tol, i32 depth, i32 max_depth,
+                                          MutArrayRef<c64> out_vals, MutArrayRef<c64> fv,
+                                          MutArrayRef<c64> k_vals, MutArrayRef<c64> g_vals,
+                                          Array<Array<c64>>& depth_bufs, Allocator* salloc,
+                                          f64& err_bound_out, usize& evals_out) {
+    const f64 half = 0.5 * (b - a);
+    const f64 mid = a + half;
+    for (usize j = 0; j < dim; ++j) {
+        k_vals[j] = c64(0.0, 0.0);
+        g_vals[j] = c64(0.0, 0.0);
+    }
+    for (usize i = 0; i < 15; ++i) {
+        const f64 x = mid + half * kKronrodX[i];
+        if (!fn(x, fv)) {
+            return ErrorCode::InvalidArgument;
+        }
+        const f64 kw = kKronrodW[i];
+        const bool is_gauss = ((i & 1u) == 1u);
+        const f64 gw = is_gauss ? kGaussW[i / 2] : 0.0;
+        for (usize j = 0; j < dim; ++j) {
+            const c64 sample = fv[j];
+            if (!is_finite(sample.real()) || !is_finite(sample.imag())) {
+                return ErrorCode::InvalidArgument;
+            }
+            k_vals[j] += kw * sample;
+            if (is_gauss) {
+                g_vals[j] += gw * sample;
+            }
+        }
+    }
+
+    f64 max_err = 0.0;
+    f64 max_k = 0.0;
+    for (usize j = 0; j < dim; ++j) {
+        k_vals[j] *= half;
+        g_vals[j] *= half;
+        if (!is_finite(k_vals[j].real()) || !is_finite(k_vals[j].imag()) ||
+            !is_finite(g_vals[j].real()) || !is_finite(g_vals[j].imag())) {
+            return ErrorCode::InvalidArgument;
+        }
+        const f64 ej = abs(k_vals[j] - g_vals[j]);
+        const f64 kj = abs(k_vals[j]);
+        if (!is_finite(ej) || !is_finite(kj)) {
+            return ErrorCode::InvalidArgument;
+        }
+        if (ej > max_err) max_err = ej;
+        if (kj > max_k) max_k = kj;
+    }
+
+    const f64 eff_tol = max(abs_tol, max(rel_tol, kRoundoffFloor) * max_k);
+    if (max_err <= eff_tol) {
+        for (usize j = 0; j < dim; ++j) {
+            out_vals[j] = k_vals[j];
+        }
+        err_bound_out = max_err;
+        evals_out = 15;
+        return Error::ok();
+    }
+    if (depth >= max_depth) {
+        return ErrorCode::NotConverged;
+    }
+    const f64 split_mid = a + 0.5 * (b - a);
+    if (split_mid <= a || split_mid >= b) {
+        return ErrorCode::NotConverged;
+    }
+
+    const usize d_idx = as<usize>(depth);
+    while (depth_bufs.size() <= d_idx) {
+        depth_bufs.push_back(Array<c64>(dim, salloc));
+    }
+    MutArrayRef<c64> right_vals = depth_bufs[d_idx].as_mut_ref();
+
+    f64 left_err = 0.0;
+    f64 right_err = 0.0;
+    usize left_evals = 0;
+    usize right_evals = 0;
+    KEEL_TRY(adaptive_1d_array_c64(fn, dim, a, split_mid, abs_tol * 0.5, rel_tol, depth + 1,
+                                   max_depth, out_vals, fv, k_vals, g_vals, depth_bufs, salloc,
+                                   left_err, left_evals));
+    KEEL_TRY(adaptive_1d_array_c64(fn, dim, split_mid, b, abs_tol * 0.5, rel_tol, depth + 1,
+                                   max_depth, right_vals, fv, k_vals, g_vals, depth_bufs, salloc,
+                                   right_err, right_evals));
+    for (usize j = 0; j < dim; ++j) {
+        out_vals[j] += right_vals[j];
+    }
+    err_bound_out = left_err + right_err;
+    evals_out = usize{15} + left_evals + right_evals;
+    return Error::ok();
 }
 
 [[nodiscard]] Result<c64> adaptive_1d_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol, i32 depth,
@@ -288,7 +381,7 @@ struct Gk15PairC64 {
     }
     const f64 eff_tol = max(tol, max(rel_tol, kRoundoffFloor) * abs(kxy));
     if (err <= eff_tol) {
-        return IntegralResultC64{kxy, err};
+        return IntegralResultC64{kxy, err, usize{225}};
     }
     if (depth >= max_depth) {
         return ErrorCode::NotConverged;
@@ -309,7 +402,8 @@ struct Gk15PairC64 {
         KEEL_TRY_ASSIGN(const IntegralResultC64 right,
                         adaptive_2d_err_c64(batch_fn, scalar_fn, mid_x, x1, y0, y1, tol * 0.5,
                                             rel_tol, depth + 1, max_depth, batch_ok));
-        return IntegralResultC64{left.value + right.value, left.err_bound + right.err_bound};
+        return IntegralResultC64{left.value + right.value, left.err_bound + right.err_bound,
+                                 usize{225} + left.func_evals + right.func_evals};
     }
     KEEL_TRY_ASSIGN(const IntegralResultC64 bot,
                     adaptive_2d_err_c64(batch_fn, scalar_fn, x0, x1, y0, mid_y, tol * 0.5, rel_tol,
@@ -317,7 +411,8 @@ struct Gk15PairC64 {
     KEEL_TRY_ASSIGN(const IntegralResultC64 top,
                     adaptive_2d_err_c64(batch_fn, scalar_fn, x0, x1, mid_y, y1, tol * 0.5, rel_tol,
                                         depth + 1, max_depth, batch_ok));
-    return IntegralResultC64{bot.value + top.value, bot.err_bound + top.err_bound};
+    return IntegralResultC64{bot.value + top.value, bot.err_bound + top.err_bound,
+                             usize{225} + bot.func_evals + top.func_evals};
 }
 
 template <typename T>
@@ -562,12 +657,128 @@ Result<IntegralResultC64> integral_err_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol, f
         swap(a, b);
         sign = -1.0;
     }
-    if (a == b) return IntegralResultC64{c64(0.0, 0.0), 0.0};
+    if (a == b) return IntegralResultC64{c64(0.0, 0.0), 0.0, 0};
     const i32 depth_limit = min(max_depth, kMaxDepth1D);
     KEEL_TRY_ASSIGN(IntegralResultC64 res,
                     adaptive_1d_err_c64(fn, a, b, abs_tol, rel_tol, 0, depth_limit));
     res.value *= sign;
     return res;
+}
+
+Result<IntegralResultC64> integral_waypoints_c64(Fn1C fn, f64 a, f64 b, ArrayRef<c64> waypoints,
+                                                 f64 abs_tol, f64 rel_tol, i32 max_depth) {
+    if (fn.empty() || !is_finite(a) || !is_finite(b) || !is_finite(abs_tol) ||
+        !is_finite(rel_tol) || abs_tol < 0.0 || rel_tol < 0.0 ||
+        (abs_tol == 0.0 && rel_tol == 0.0) || max_depth < 0) {
+        return ErrorCode::InvalidArgument;
+    }
+    for (usize i = 0; i < waypoints.size(); ++i) {
+        const c64 w = waypoints[i];
+        if (!is_finite(w.real()) || !is_finite(w.imag()) || w.imag() != 0.0) {
+            return ErrorCode::InvalidArgument;
+        }
+    }
+    if (waypoints.empty()) {
+        return integral_err_c64(fn, a, b, abs_tol, rel_tol, max_depth);
+    }
+
+    const usize n_seg = waypoints.size() + 1;
+    const f64 seg_abs_tol = (abs_tol > 0.0) ? (abs_tol / as<f64>(n_seg)) : 0.0;
+    IntegralResultC64 total{c64(0.0, 0.0), 0.0, 0};
+    for (usize k = 0; k < n_seg; ++k) {
+        const f64 s0 = (k == 0) ? a : waypoints[k - 1].real();
+        const f64 s1 = (k == waypoints.size()) ? b : waypoints[k].real();
+        KEEL_TRY_ASSIGN(const IntegralResultC64 seg,
+                        integral_err_c64(fn, s0, s1, seg_abs_tol, rel_tol, max_depth));
+        total.value += seg.value;
+        total.err_bound += seg.err_bound;
+        total.func_evals += seg.func_evals;
+    }
+    return total;
+}
+
+Result<IntegralResultC64> integral_contour_c64(ContourFnC fn, c64 a, c64 b, ArrayRef<c64> waypoints,
+                                               f64 abs_tol, f64 rel_tol, i32 max_depth) {
+    if (fn.empty() || !is_finite(a.real()) || !is_finite(a.imag()) || !is_finite(b.real()) ||
+        !is_finite(b.imag()) || !is_finite(abs_tol) || !is_finite(rel_tol) || abs_tol < 0.0 ||
+        rel_tol < 0.0 || (abs_tol == 0.0 && rel_tol == 0.0) || max_depth < 0) {
+        return ErrorCode::InvalidArgument;
+    }
+    for (usize i = 0; i < waypoints.size(); ++i) {
+        const c64 w = waypoints[i];
+        if (!is_finite(w.real()) || !is_finite(w.imag())) {
+            return ErrorCode::InvalidArgument;
+        }
+    }
+
+    const usize n_seg = waypoints.size() + 1;
+    const f64 seg_abs_tol = (abs_tol > 0.0) ? (abs_tol / as<f64>(n_seg)) : 0.0;
+    IntegralResultC64 total{c64(0.0, 0.0), 0.0, 0};
+    for (usize k = 0; k < n_seg; ++k) {
+        const c64 z0 = (k == 0) ? a : waypoints[k - 1];
+        const c64 z1 = (k == waypoints.size()) ? b : waypoints[k];
+        const c64 dz = z1 - z0;
+        if (dz.real() == 0.0 && dz.imag() == 0.0) {
+            continue;
+        }
+        auto param_fn = [&](f64 t) -> c64 { return fn(z0 + t * dz) * dz; };
+        KEEL_TRY_ASSIGN(const IntegralResultC64 seg,
+                        integral_err_c64(param_fn, 0.0, 1.0, seg_abs_tol, rel_tol, max_depth));
+        total.value += seg.value;
+        total.err_bound += seg.err_bound;
+        total.func_evals += seg.func_evals;
+    }
+    return total;
+}
+
+Error integral_array_c64(VecFn1C fn, usize dim, f64 a, f64 b, f64 abs_tol, f64 rel_tol,
+                         i32 max_depth, MutArrayRef<c64> out_vals, f64* err_bound_out,
+                         usize* func_evals_out, Allocator* alloc) {
+    if (fn.empty() || !is_finite(a) || !is_finite(b) || !is_finite(abs_tol) ||
+        !is_finite(rel_tol) || abs_tol < 0.0 || rel_tol < 0.0 ||
+        (abs_tol == 0.0 && rel_tol == 0.0) || max_depth < 0 || out_vals.size() < dim) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (dim == 0) {
+        if (err_bound_out) *err_bound_out = 0.0;
+        if (func_evals_out) *func_evals_out = 0;
+        return Error::ok();
+    }
+    f64 sign = 1.0;
+    if (b < a) {
+        swap(a, b);
+        sign = -1.0;
+    }
+    if (a == b) {
+        for (usize j = 0; j < dim; ++j) {
+            out_vals[j] = c64(0.0, 0.0);
+        }
+        if (err_bound_out) *err_bound_out = 0.0;
+        if (func_evals_out) *func_evals_out = 0;
+        return Error::ok();
+    }
+
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* salloc = scratch.allocator();
+    Array<c64> fv(dim, salloc);
+    Array<c64> k_vals(dim, salloc);
+    Array<c64> g_vals(dim, salloc);
+    Array<Array<c64>> depth_bufs(salloc);
+
+    const i32 depth_limit = min(max_depth, kMaxDepth1D);
+    f64 err_bound = 0.0;
+    usize evals = 0;
+    KEEL_TRY(adaptive_1d_array_c64(fn, dim, a, b, abs_tol, rel_tol, 0, depth_limit, out_vals,
+                                   fv.as_mut_ref(), k_vals.as_mut_ref(), g_vals.as_mut_ref(),
+                                   depth_bufs, salloc, err_bound, evals));
+    if (sign < 0.0) {
+        for (usize j = 0; j < dim; ++j) {
+            out_vals[j] *= sign;
+        }
+    }
+    if (err_bound_out) *err_bound_out = err_bound;
+    if (func_evals_out) *func_evals_out = evals;
+    return Error::ok();
 }
 
 Result<f64> integral2(Fn2 fn, f64 a, f64 b, f64 c, f64 d, f64 abs_tol, i32 max_depth) {

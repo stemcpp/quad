@@ -399,6 +399,19 @@ void test_matrix_and_nd_calculus() {
     check_near(i1_err->value.real(), 4.0, 1e-12, "integral_err_c64 real");
     check_near(i1_err->value.imag(), 1.0 - keel::cos(2.0), 1e-11, "integral_err_c64 imag");
     check(i1_err->err_bound >= 0.0 && i1_err->err_bound <= 1e-10, "integral_err_c64 bound");
+    check(i1_err->func_evals >= 15 && (i1_err->func_evals % 15) == 0,
+          "integral_err_c64 func_evals");
+
+    // Verify func_evals matches actual callback count
+    keel::usize counted_evals = 0;
+    auto i1_cnt = stem::quad::integral_err_c64(
+        [&](keel::f64 x) {
+            ++counted_evals;
+            return keel::c64(keel::exp(-20.0 * x), keel::sin(10.0 * x));
+        },
+        0.0, 2.0, 1e-11, 0.0);
+    check(i1_cnt.is_ok(), "integral_err_c64 counted ok");
+    check(i1_cnt->func_evals == counted_evals, "integral_err_c64 func_evals exact");
 
     auto i2_err = stem::quad::integral2_batch_err_c64(
         nullptr, [](keel::f64 x, keel::f64 y) { return keel::c64(x * y, x + y); }, 0.0, 2.0, 0.0,
@@ -407,6 +420,81 @@ void test_matrix_and_nd_calculus() {
     check_near(i2_err->value.real(), 9.0, 1e-12, "integral2_batch_err_c64 real");
     check_near(i2_err->value.imag(), 15.0, 1e-12, "integral2_batch_err_c64 imag");
     check(i2_err->err_bound >= 0.0 && i2_err->err_bound <= 1e-10, "integral2_batch_err_c64 bound");
+    check(i2_err->func_evals >= 225 && (i2_err->func_evals % 225) == 0,
+          "integral2_batch_err_c64 func_evals");
+
+    // integral_waypoints_c64: real waypoint splitting at discontinuity / cusp
+    const keel::c64 real_wps[1] = {keel::c64(0.5, 0.0)};
+    auto wp_res = stem::quad::integral_waypoints_c64(
+        [](keel::f64 x) { return keel::c64(x < 0.5 ? 1.0 : 3.0, x); }, 0.0, 1.0, real_wps, 1e-12);
+    check(wp_res.is_ok(), "integral_waypoints_c64 real discontinuity ok");
+    check_near(wp_res->value.real(), 2.0, 1e-12, "integral_waypoints_c64 real");
+    check_near(wp_res->value.imag(), 0.5, 1e-12, "integral_waypoints_c64 imag");
+    check(wp_res->func_evals == 30, "integral_waypoints_c64 two segments = 30 evals");
+
+    const keel::c64 bad_wps[1] = {keel::c64(0.5, 1.0)};
+    check(stem::quad::integral_waypoints_c64([](keel::f64 x) { return keel::c64(x, 0.0); }, 0.0,
+                                             1.0, bad_wps)
+              .error() == keel::ErrorCode::InvalidArgument,
+          "integral_waypoints_c64 rejects complex waypoint");
+
+    // integral_contour_c64: Cauchy residue 1/z around square 1 -> i -> -1 -> -i -> 1 == 2*pi*i
+    const keel::c64 sq_wps[3] = {keel::c64(0.0, 1.0), keel::c64(-1.0, 0.0), keel::c64(0.0, -1.0)};
+    auto cnt_res = stem::quad::integral_contour_c64(
+        [](keel::c64 z) { return keel::c64(1.0, 0.0) / z; }, keel::c64(1.0, 0.0),
+        keel::c64(1.0, 0.0), sq_wps, 1e-12, 0.0, 20);
+    check(cnt_res.is_ok(), "integral_contour_c64 1/z residue ok");
+    check_near(cnt_res->value.real(), 0.0, 1e-11, "integral_contour_c64 1/z real == 0");
+    check_near(cnt_res->value.imag(), 2.0 * keel::kPi, 1e-11,
+               "integral_contour_c64 1/z imag == 2*pi");
+    check(cnt_res->func_evals >= 60, "integral_contour_c64 evals >= 60");
+
+    // integral_array_c64: vector-valued [1, x, sin(50*x) + i*exp(-15*x)] over [0, pi]
+    keel::c64 arr_out[3] = {};
+    keel::f64 arr_err = -1.0;
+    keel::usize arr_evals = 0;
+    keel::usize counted_arr_evals = 0;
+    auto arr_fn = [&](keel::f64 x, keel::MutArrayRef<keel::c64> out) -> bool {
+        ++counted_arr_evals;
+        out[0] = keel::c64(1.0, 0.0);
+        out[1] = keel::c64(x, 0.0);
+        out[2] = keel::c64(keel::sin(50.0 * x), keel::exp(-15.0 * x));
+        return true;
+    };
+    check(stem::quad::integral_array_c64(arr_fn, 3, 0.0, keel::kPi, 1e-11, 0.0, 20, arr_out,
+                                         &arr_err, &arr_evals)
+              .is_ok(),
+          "integral_array_c64 ok");
+    check_near(arr_out[0].real(), keel::kPi, 1e-11, "integral_array_c64[0] real");
+    check_near(arr_out[1].real(), 0.5 * keel::kPi * keel::kPi, 1e-11, "integral_array_c64[1] real");
+    check_near(arr_out[2].real(), 0.0, 1e-11, "integral_array_c64[2] real");
+    check_near(arr_out[2].imag(), (1.0 - keel::exp(-15.0 * keel::kPi)) / 15.0, 1e-11,
+               "integral_array_c64[2] imag");
+    check(arr_err >= 0.0 && arr_err <= 1e-10, "integral_array_c64 err_bound");
+    check(arr_evals > 15 && arr_evals == counted_arr_evals && (arr_evals % 15) == 0,
+          "integral_array_c64 func_evals");
+
+    // Reversed bounds in integral_array_c64
+    keel::c64 arr_rev[2] = {};
+    check(stem::quad::integral_array_c64(
+              [](keel::f64 x, keel::MutArrayRef<keel::c64> out) -> bool {
+                  out[0] = keel::c64(x * x, 2.0 * x);
+                  out[1] = keel::c64(1.0, -1.0);
+                  return true;
+              },
+              2, 2.0, 0.0, 1e-12, 0.0, 20, arr_rev)
+              .is_ok(),
+          "integral_array_c64 reversed ok");
+    check_near(arr_rev[0].real(), -8.0 / 3.0, 1e-12, "integral_array_c64 rev[0] real");
+    check_near(arr_rev[0].imag(), -4.0, 1e-12, "integral_array_c64 rev[0] imag");
+    check_near(arr_rev[1].real(), -2.0, 1e-12, "integral_array_c64 rev[1] real");
+    check_near(arr_rev[1].imag(), 2.0, 1e-12, "integral_array_c64 rev[1] imag");
+
+    // Callback returning false -> InvalidArgument
+    check(stem::quad::integral_array_c64(
+              [](keel::f64, keel::MutArrayRef<keel::c64>) -> bool { return false; }, 2, 0.0, 1.0,
+              1e-10, 0.0, 20, arr_rev) == keel::ErrorCode::InvalidArgument,
+          "integral_array_c64 false callback -> InvalidArgument");
 
     // N-D trapz_along_axis & cumtrapz_along_axis on 2x3x2 tensor
     const keel::f64 nd_x[3] = {0.0, 1.0, 3.0};
