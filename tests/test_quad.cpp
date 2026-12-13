@@ -1,3 +1,4 @@
+#include "keel/core.h"
 #include "keel/format.h"
 #include "keel/math.h"
 #include <stem/quad.h>
@@ -604,16 +605,16 @@ void dump_reference() {
     keel::println("trapz_nonunif: %.17g", stem::quad::trapz(tx, ty).value());
     keel::println("trapz_unif: %.17g", stem::quad::trapz(ty));
     keel::f64 ct[6] = {};
-    (void)stem::quad::cumtrapz(tx, ty, ct);
+    keel::discard(stem::quad::cumtrapz(tx, ty, ct));
     dump_f64_array("cumtrapz_nonunif", ct);
 
     const keel::f64 gy[7] = {0.0, 0.125, 1.0, 3.375, 8.0, 15.625, 27.0};
     keel::f64 grad_out[7] = {};
-    (void)stem::quad::gradient_1d(gy, 0.5, grad_out);
+    keel::discard(stem::quad::gradient_1d(gy, 0.5, grad_out));
     dump_f64_array("gradient_1d", grad_out);
 
     keel::f64 del2_out[7] = {};
-    (void)stem::quad::del2_1d(gy, 0.5, del2_out);
+    keel::discard(stem::quad::del2_1d(gy, 0.5, del2_out));
     dump_f64_array("del2_1d", del2_out);
 }
 
