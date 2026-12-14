@@ -647,7 +647,7 @@ Result<c64> integral_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol, i32 max_depth) {
 
 Result<IntegralResultC64> integral_err_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol, f64 rel_tol,
                                            i32 max_depth) {
-    if (fn.empty() || !is_finite(a) || !is_finite(b) || !is_finite(abs_tol) ||
+    if (fn.empty() || is_nan(a) || is_nan(b) || !is_finite(abs_tol) ||
         !is_finite(rel_tol) || abs_tol < 0.0 || rel_tol < 0.0 ||
         (abs_tol == 0.0 && rel_tol == 0.0) || max_depth < 0) {
         return ErrorCode::InvalidArgument;
@@ -659,6 +659,53 @@ Result<IntegralResultC64> integral_err_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol, f
     }
     if (a == b) return IntegralResultC64{c64(0.0, 0.0), 0.0, 0};
     const i32 depth_limit = min(max_depth, kMaxDepth1D);
+
+    if (is_inf(a) && is_inf(b)) {
+        const f64 half_abs = (abs_tol > 0.0) ? (0.5 * abs_tol) : 0.0;
+        KEEL_TRY_ASSIGN(const IntegralResultC64 left,
+                        integral_err_c64(fn, a, 0.0, half_abs, rel_tol, depth_limit));
+        KEEL_TRY_ASSIGN(const IntegralResultC64 right,
+                        integral_err_c64(fn, 0.0, b, half_abs, rel_tol, depth_limit));
+        IntegralResultC64 res{
+            sign * (left.value + right.value),
+            left.err_bound + right.err_bound,
+            left.func_evals + right.func_evals,
+        };
+        return res;
+    }
+
+    if (is_inf(b)) {
+        auto mapped = [&fn, a](f64 t) -> c64 {
+            const f64 omt = 1.0 - t;
+            if (omt <= 0.0) return c64(0.0, 0.0);
+            const f64 u = t / omt;
+            const f64 x = a + u * u;
+            const f64 jac = (2.0 * t) / (omt * omt * omt);
+            return fn(x) * jac;
+        };
+        KEEL_TRY_ASSIGN(IntegralResultC64 res,
+                        adaptive_1d_err_c64(Fn1C(mapped), 0.0, 1.0, abs_tol, rel_tol, 0,
+                                            depth_limit));
+        res.value *= sign;
+        return res;
+    }
+
+    if (is_inf(a)) {
+        auto mapped = [&fn, b](f64 t) -> c64 {
+            const f64 omt = 1.0 - t;
+            if (omt <= 0.0) return c64(0.0, 0.0);
+            const f64 u = t / omt;
+            const f64 x = b - u * u;
+            const f64 jac = (2.0 * t) / (omt * omt * omt);
+            return fn(x) * jac;
+        };
+        KEEL_TRY_ASSIGN(IntegralResultC64 res,
+                        adaptive_1d_err_c64(Fn1C(mapped), 0.0, 1.0, abs_tol, rel_tol, 0,
+                                            depth_limit));
+        res.value *= sign;
+        return res;
+    }
+
     KEEL_TRY_ASSIGN(IntegralResultC64 res,
                     adaptive_1d_err_c64(fn, a, b, abs_tol, rel_tol, 0, depth_limit));
     res.value *= sign;
@@ -667,7 +714,7 @@ Result<IntegralResultC64> integral_err_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol, f
 
 Result<IntegralResultC64> integral_waypoints_c64(Fn1C fn, f64 a, f64 b, ArrayRef<c64> waypoints,
                                                  f64 abs_tol, f64 rel_tol, i32 max_depth) {
-    if (fn.empty() || !is_finite(a) || !is_finite(b) || !is_finite(abs_tol) ||
+    if (fn.empty() || is_nan(a) || is_nan(b) || !is_finite(abs_tol) ||
         !is_finite(rel_tol) || abs_tol < 0.0 || rel_tol < 0.0 ||
         (abs_tol == 0.0 && rel_tol == 0.0) || max_depth < 0) {
         return ErrorCode::InvalidArgument;
@@ -1301,27 +1348,24 @@ Error gradient_along_axis_coords(ArrayRef<f64> src, ArrayRef<f64> x, usize inner
     return Error::ok();
 }
 
-Error del2_strided(StridedVecRef<f64> src, MutStridedVecRef<f64> out) noexcept {
-    return del2_strided(src, 1.0, out);
-}
-
-Error del2_strided(StridedVecRef<f64> src, f64 h, MutStridedVecRef<f64> out) noexcept {
-    if (!(h != 0.0) || !is_finite(h)) return ErrorCode::InvalidArgument;
+template <typename T>
+Error del2_strided_impl(StridedVecRef<T> src, T h, MutStridedVecRef<T> out) noexcept {
+    if (!(h != as<T>(0)) || !is_finite(h)) return ErrorCode::InvalidArgument;
     const usize n = src.size();
     if (out.size() < n) return ErrorCode::InvalidArgument;
     if (n == 0) return Error::ok();
     if (n < 3) {
         for (usize i = 0; i < n; ++i) {
-            out(i) = 0.0;
+            out(i) = as<T>(0);
         }
         return Error::ok();
     }
-    const f64 inv = 1.0 / (2.0 * h * h);
-    f64 prev = src(0);
-    f64 curr = src(1);
+    const T inv = as<T>(1) / (as<T>(2) * h * h);
+    T prev = src(0);
+    T curr = src(1);
     for (usize i = 1; i + 1 < n; ++i) {
-        const f64 next = src(i + 1);
-        out(i) = (next - 2.0 * curr + prev) * inv;
+        const T next = src(i + 1);
+        out(i) = ((next - curr) - (curr - prev)) * inv;
         prev = curr;
         curr = next;
     }
@@ -1329,40 +1373,35 @@ Error del2_strided(StridedVecRef<f64> src, f64 h, MutStridedVecRef<f64> out) noe
         out(0) = out(1);
         out(2) = out(1);
     } else {
-        out(0) = 2.0 * out(1) - out(2);
-        out(n - 1) = 2.0 * out(n - 2) - out(n - 3);
+        out(0) = as<T>(2) * out(1) - out(2);
+        out(n - 1) = as<T>(2) * out(n - 2) - out(n - 3);
     }
     return Error::ok();
 }
 
-Error del2_1d(ArrayRef<f64> src, MutArrayRef<f64> out) noexcept {
-    return del2_1d(src, 1.0, out);
+template <typename T>
+Error del2_1d_impl(ArrayRef<T> src, T h, MutArrayRef<T> out) noexcept {
+    if (!(h != as<T>(0)) || !is_finite(h) || out.size() < src.size()) return ErrorCode::InvalidArgument;
+    if (src.empty()) return Error::ok();
+    return del2_strided_impl<T>(StridedVecRef<T>(src, src.size(), 1), h,
+                                MutStridedVecRef<T>(out, src.size(), 1));
 }
 
-Error del2_1d(ArrayRef<f64> src, f64 h, MutArrayRef<f64> out) noexcept {
-    if (!(h != 0.0) || !is_finite(h) || out.size() < src.size()) return ErrorCode::InvalidArgument;
+template <typename T>
+Error del2_1d_scaled_impl(ArrayRef<T> src, T h, MutArrayRef<T> out) noexcept {
+    if (!(h > as<T>(0)) || !is_finite(h) || out.size() < src.size()) return ErrorCode::InvalidArgument;
     if (src.empty()) return Error::ok();
-    return del2_strided(StridedVecRef<f64>(src, src.size(), 1), h,
-                        MutStridedVecRef<f64>(out, src.size(), 1));
-}
-
-Error del2_1d_scaled(ArrayRef<f64> src, f64 h, MutArrayRef<f64> out) noexcept {
-    if (!(h > 0.0) || !is_finite(h) || out.size() < src.size()) return ErrorCode::InvalidArgument;
-    if (src.empty()) return Error::ok();
-    KEEL_TRY(del2_1d(src, h, out));
+    KEEL_TRY(del2_1d_impl<T>(src, h, out));
     for (usize i = 0; i < src.size(); ++i) {
-        out[i] *= 0.5;
+        out[i] *= as<T>(0.5);
     }
     return Error::ok();
 }
 
-Error del2_2d(MatRef<f64> src, f64 h, MutMatRef<f64> out, Allocator* scratch_alloc) {
-    return del2_2d(src, h, h, out, scratch_alloc);
-}
-
-Error del2_2d(MatRef<f64> src, f64 hx, f64 hy, MutMatRef<f64> out, Allocator* scratch_alloc) {
-    if (out.rows() != src.rows() || out.cols() != src.cols() || !(hx > 0.0) || !is_finite(hx) ||
-        !(hy > 0.0) || !is_finite(hy)) {
+template <typename T>
+Error del2_2d_impl(MatRef<T> src, T hx, T hy, MutMatRef<T> out, Allocator* scratch_alloc) {
+    if (out.rows() != src.rows() || out.cols() != src.cols() || !(hx > as<T>(0)) || !is_finite(hx) ||
+        !(hy > as<T>(0)) || !is_finite(hy)) {
         return ErrorCode::InvalidArgument;
     }
     if (src.empty()) return Error::ok();
@@ -1371,24 +1410,64 @@ Error del2_2d(MatRef<f64> src, f64 hx, f64 hy, MutMatRef<f64> out, Allocator* sc
     const usize cols = src.cols();
     const usize total = rows * cols;
     Allocator* alloc = scratch_alloc ? scratch_alloc : default_allocator();
-    Array<f64> g_cols(alloc);
-    Array<f64> g_rows(alloc);
+    Array<T> g_cols(alloc);
+    Array<T> g_rows(alloc);
     g_cols.resize(total);
     g_rows.resize(total);
 
-    MutMatRef<f64> cols_mat(g_cols.as_mut_ref(), rows, cols);
-    MutMatRef<f64> rows_mat(g_rows.as_mut_ref(), rows, cols);
+    MutMatRef<T> cols_mat(g_cols.as_mut_ref(), rows, cols);
+    MutMatRef<T> rows_mat(g_rows.as_mut_ref(), rows, cols);
     for (usize c = 0; c < cols; ++c) {
-        KEEL_TRY(del2_1d(src.col(c), hy, cols_mat.col(c)));
+        KEEL_TRY(del2_1d_impl<T>(src.col(c), hy, cols_mat.col(c)));
     }
     for (usize r = 0; r < rows; ++r) {
-        KEEL_TRY(del2_strided(src.row(r), hx, rows_mat.row(r)));
+        KEEL_TRY(del2_strided_impl<T>(src.row(r), hx, rows_mat.row(r)));
     }
-    f64* out_ptr = out.data();
+    T* out_ptr = out.data();
     for (usize k = 0; k < total; ++k) {
-        out_ptr[k] = 0.5 * (g_cols[k] + g_rows[k]);
+        out_ptr[k] = as<T>(0.5) * (g_cols[k] + g_rows[k]);
     }
     return Error::ok();
+}
+
+Error del2_strided(StridedVecRef<f64> src, MutStridedVecRef<f64> out) noexcept {
+    return del2_strided_impl<f64>(src, 1.0, out);
+}
+
+Error del2_strided(StridedVecRef<f64> src, f64 h, MutStridedVecRef<f64> out) noexcept {
+    return del2_strided_impl<f64>(src, h, out);
+}
+
+Error del2_1d(ArrayRef<f64> src, MutArrayRef<f64> out) noexcept {
+    return del2_1d_impl<f64>(src, 1.0, out);
+}
+
+Error del2_1d(ArrayRef<f64> src, f64 h, MutArrayRef<f64> out) noexcept {
+    return del2_1d_impl<f64>(src, h, out);
+}
+
+Error del2_1d_scaled(ArrayRef<f64> src, f64 h, MutArrayRef<f64> out) noexcept {
+    return del2_1d_scaled_impl<f64>(src, h, out);
+}
+
+Error del2_2d(MatRef<f64> src, f64 h, MutMatRef<f64> out, Allocator* scratch_alloc) {
+    return del2_2d_impl<f64>(src, h, h, out, scratch_alloc);
+}
+
+Error del2_2d(MatRef<f64> src, f64 hx, f64 hy, MutMatRef<f64> out, Allocator* scratch_alloc) {
+    return del2_2d_impl<f64>(src, hx, hy, out, scratch_alloc);
+}
+
+Error del2_1d_scaled_f32(ArrayRef<f32> src, f32 h, MutArrayRef<f32> out) noexcept {
+    return del2_1d_scaled_impl<f32>(src, h, out);
+}
+
+Error del2_2d_f32(MatRef<f32> src, f32 h, MutMatRef<f32> out, Allocator* scratch_alloc) {
+    return del2_2d_impl<f32>(src, h, h, out, scratch_alloc);
+}
+
+Error del2_2d_f32(MatRef<f32> src, f32 hx, f32 hy, MutMatRef<f32> out, Allocator* scratch_alloc) {
+    return del2_2d_impl<f32>(src, hx, hy, out, scratch_alloc);
 }
 
 } // namespace stem::quad

@@ -17,6 +17,7 @@ using keel::Allocator;
 using keel::ArrayRef;
 using keel::c64;
 using keel::Error;
+using keel::f32;
 using keel::f64;
 using keel::FunctionRef;
 using keel::i32;
@@ -262,5 +263,11 @@ struct IntegralResultC64 {
                             Allocator* scratch_alloc = nullptr);
 [[nodiscard]] Error del2_2d(MatRef<f64> src, f64 hx, f64 hy, MutMatRef<f64> out,
                             Allocator* scratch_alloc = nullptr);
+
+[[nodiscard]] Error del2_1d_scaled_f32(ArrayRef<f32> src, f32 h, MutArrayRef<f32> out) noexcept;
+[[nodiscard]] Error del2_2d_f32(MatRef<f32> src, f32 h, MutMatRef<f32> out,
+                                Allocator* scratch_alloc = nullptr);
+[[nodiscard]] Error del2_2d_f32(MatRef<f32> src, f32 hx, f32 hy, MutMatRef<f32> out,
+                                Allocator* scratch_alloc = nullptr);
 
 } // namespace stem::quad
