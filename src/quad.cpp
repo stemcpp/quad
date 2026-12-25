@@ -206,13 +206,6 @@ struct Gk15PairC64 {
     return Error::ok();
 }
 
-[[nodiscard]] Result<c64> adaptive_1d_c64(Fn1C fn, f64 a, f64 b, f64 abs_tol, i32 depth,
-                                          i32 max_depth) {
-    KEEL_TRY_ASSIGN(const IntegralResultC64 res,
-                    adaptive_1d_err_c64(fn, a, b, abs_tol, 0.0, depth, max_depth));
-    return res.value;
-}
-
 // ============================================================================
 // 2D Adaptive Tensor-Product 15x15 Gauss-Kronrod
 // ============================================================================
